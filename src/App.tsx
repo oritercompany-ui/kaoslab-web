@@ -1,0 +1,1454 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import AuthScreen, { type AuthSession } from './screens/AuthScreen';
+import HomePageScreen, { type StaffLoginRole } from './screens/HomePageScreen';
+import OrderListScreen from './screens/OrderListScreen';
+import SideBar, { type AdminSidebarSection } from './SideBar';
+import FloatingDock from './FloatingDock';
+import TopBar from './TopBar';
+import CloudSyncCard from './CloudSyncCard';
+import brandLogoImg from './assets/kaoslab.png';
+import AuditLog, {
+  appendAuditLogEntry,
+  normalizeAuditOrderStatus,
+} from './AuditLog';
+import {
+  DEFAULT_OWNER_ACCOUNTS,
+  type KaosLabRole,
+  type KaosLabUserAccount,
+} from './authStaff';
+import DashboardHome, {
+  type DashboardTargetTab,
+} from './screens/DashboardScreen';
+import FinanceScreen from './screens/FinanceScreen';
+import KaosLabAdminPanel from './kaoslab/KaosLabAdminPanel';
+import KaosLabDtfVendorTab from './kaoslab/KaosLabDtfVendorTab';
+import KaosLabStockTab from './kaoslab/KaosLabStockTab';
+import {
+  DEFAULT_DTF_PRICES,
+  DEFAULT_PRICING_CONFIG,
+  DEFAULT_PRODUCTS,
+  DEFAULT_VENDORS,
+} from './kaoslab/KaoslabPricing';
+import {
+  KaosLabLanSyncClient,
+  SUPABASE_PROJECT_URL,
+  type KaosLabLanSnapshot,
+  type LanConnectionStatus,
+  type LanStaffAccount,
+  mergeCashExpensesByLatest,
+  mergeDebtsReceivablesByLatest,
+  mergeOrdersByLatest,
+  mergeStaffAccountsByLatest,
+} from './lanSync';
+import { OrderExportCard } from './OrderExportCard';
+import OrderScreen, { type OrderScreenMode } from './screens/OrderScreen';
+import StaffAccountManager from './screens/StaffAccountManager';
+import {
+  loadAllKaosLabData,
+  saveCashExpenses,
+  saveDebtsReceivables,
+  saveLanSyncSettings,
+  saveOrders,
+  saveUserAccounts,
+  setStorageAdapter,
+} from '../storage';
+import type {
+  CashExpenseRecord,
+  DebtReceivableRecord,
+  DtfPriceItem,
+  OrderItem,
+  OrderRecord,
+  PriceChangeLog,
+  PricingConfig,
+  Product,
+  StockItem,
+  Vendor,
+} from '../types';
+
+const WHATSAPP_KAOSLAB_NUMBER = '6282319273113';
+const DEFAULT_LAN_SERVER_URL = SUPABASE_PROJECT_URL;
+const DEFAULT_LAN_ROOM_ID = 'kaoslab-wifi';
+const SPLASH_DURATION_MS = 1100;
+const AUTH_SESSION_STORAGE_KEY = '@kaoslab:auth_session_v1';
+const AUDIT_BRAND_NAME = 'KAOSLAB';
+
+const PND_ACCENT = {
+  white: '#FFFFFF',
+  canvas: '#F8FAFC',
+  navy: '#0F1E3A',
+  navySoft: '#EEF2F8',
+  pink: '#EC4899',
+  pinkDark: '#BE185D',
+  pinkSoft: '#FDF2F8',
+  pinkBorder: '#FBCFE8',
+  border: '#DCE3EE',
+};
+
+const webLocalStorageAdapter = {
+  getItem: async (key: string): Promise<string | null> => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage
+        ? window.localStorage.getItem(key)
+        : null;
+    } catch {
+      return null;
+    }
+  },
+  setItem: async (key: string, value: string): Promise<void> => {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(key, value);
+      }
+    } catch {
+      // Abaikan error kuota penyimpanan
+    }
+  },
+  removeItem: async (key: string): Promise<void> => {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(key);
+      }
+    } catch {
+      // Abaikan error penghapusan
+    }
+  },
+};
+
+function resolveCleanOperatorName(rawName?: string): string {
+  const cleaned = String(rawName ?? '').trim();
+  return cleaned || 'Operator KaosLab';
+}
+
+function getOrderCreatedBy(order: OrderRecord, fallback: string): string {
+  const rec = order as unknown as Record<string, unknown>;
+  const val = rec.createdBy;
+  return typeof val === 'string' && val.trim().length > 0
+    ? val.trim()
+    : fallback;
+}
+
+function SplashView() {
+  return (
+    <div
+      className="w-full min-h-screen flex flex-col items-center justify-center p-6"
+      style={{ backgroundColor: PND_ACCENT.navySoft }}
+    >
+      <div
+        className="w-20 h-20 rounded-3xl flex items-center justify-center shadow-lg mb-4 overflow-hidden p-1.5"
+        style={{
+          backgroundColor: PND_ACCENT.white,
+          border: `3px solid ${PND_ACCENT.pink}`,
+        }}
+      >
+        <img
+          src={brandLogoImg}
+          alt="KAOSLAB"
+          className="w-full h-full object-contain"
+        />
+      </div>
+      <div
+        className="text-2xl font-extrabold tracking-wider"
+        style={{ color: PND_ACCENT.pink }}
+      >
+        KAOS<span style={{ color: PND_ACCENT.pink }}>LAB</span>
+      </div>
+      <div
+        className="text-xs mt-1.5"
+        style={{ color: PND_ACCENT.navy }}
+      >
+        Studio, Produksi DTF &amp; Operasional Order
+      </div>
+    </div>
+  );
+}
+
+interface KaosLabShellProps {
+  session: AuthSession;
+  onLogout: () => void;
+  staffAccounts: KaosLabUserAccount[];
+  onChangeUserAccounts: (
+    next:
+      | KaosLabUserAccount[]
+      | ((prev: KaosLabUserAccount[]) => KaosLabUserAccount[])
+  ) => void;
+  actorRole: KaosLabRole;
+  isOwner: boolean;
+  operatorName: string;
+  products: Product[];
+  setProducts: React.Dispatch<React.SetStateAction<Product[]>>;
+  dtfPrices: DtfPriceItem[];
+  setDtfPrices: React.Dispatch<React.SetStateAction<DtfPriceItem[]>>;
+  vendors: Vendor[];
+  setVendors: React.Dispatch<React.SetStateAction<Vendor[]>>;
+  pricingConfig: PricingConfig;
+  setPricingConfig: React.Dispatch<React.SetStateAction<PricingConfig>>;
+  stocks: StockItem[];
+  setStocks: React.Dispatch<React.SetStateAction<StockItem[]>>;
+  orders: OrderRecord[];
+  setOrders: React.Dispatch<React.SetStateAction<OrderRecord[]>>;
+  cashExpenses: CashExpenseRecord[];
+  onChangeCashExpenses: (
+    next:
+      | CashExpenseRecord[]
+      | ((prev: CashExpenseRecord[]) => CashExpenseRecord[])
+  ) => void;
+  debtsReceivables: DebtReceivableRecord[];
+  onChangeDebtsReceivables: (
+    next:
+      | DebtReceivableRecord[]
+      | ((prev: DebtReceivableRecord[]) => DebtReceivableRecord[])
+  ) => void;
+  lanEnabled: boolean;
+  setLanEnabled: React.Dispatch<React.SetStateAction<boolean>>;
+  lanServerUrl: string;
+  setLanServerUrl: React.Dispatch<React.SetStateAction<string>>;
+  lanStatus: LanConnectionStatus;
+  lanStatusDetail: string;
+  lastRemoteActor: string;
+  lanClientRef: React.MutableRefObject<KaosLabLanSyncClient | null>;
+  onForceReconnectLan: (nextUrl?: string, enable?: boolean) => void;
+  onManualLanSync: () => void;
+}
+
+function KaosLabShell({
+  onLogout,
+  staffAccounts,
+  onChangeUserAccounts,
+  actorRole,
+  isOwner,
+  operatorName,
+  products,
+  setProducts,
+  dtfPrices,
+  setDtfPrices,
+  vendors,
+  setVendors,
+  pricingConfig,
+  setPricingConfig,
+  stocks,
+  setStocks,
+  orders,
+  setOrders,
+  cashExpenses,
+  onChangeCashExpenses,
+  debtsReceivables,
+  onChangeDebtsReceivables,
+  lanEnabled,
+  setLanEnabled,
+  lanServerUrl,
+  setLanServerUrl,
+  lanStatus,
+  lanStatusDetail,
+  lastRemoteActor,
+  lanClientRef,
+  onForceReconnectLan,
+  onManualLanSync,
+}: KaosLabShellProps) {
+  const [activeTab, setActiveTab] = useState<DashboardTargetTab>('DASHBOARD');
+  const [orderScreenMode, setOrderScreenMode] =
+    useState<OrderScreenMode>('CREATE');
+  const [editingOrder, setEditingOrder] = useState<OrderRecord | null>(null);
+  const [adminSection, setAdminSection] =
+    useState<AdminSidebarSection>('ACCOUNT');
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(false);
+  const [draftOrderItems, setDraftOrderItems] = useState<OrderItem[]>([]);
+
+  useEffect(() => {
+    setActiveTab('DASHBOARD');
+    setSidebarOpen(false);
+  }, [operatorName, actorRole]);
+
+  useEffect(() => {
+    if (!isOwner && activeTab === 'ADMIN') {
+      setActiveTab('DASHBOARD');
+    }
+  }, [isOwner, activeTab]);
+
+  const handleNavigateTab = useCallback(
+    (tab: DashboardTargetTab) => {
+      setSidebarOpen(false);
+      if (tab === 'ADMIN' && !isOwner) {
+        setActiveTab('DASHBOARD');
+        return;
+      }
+      if (tab === 'ORDERS') {
+        setEditingOrder(null);
+        setOrderScreenMode('LIST');
+        setActiveTab('ORDERS');
+        return;
+      }
+      if (tab === 'ORDER') {
+        setEditingOrder(null);
+        setOrderScreenMode('CREATE');
+        setActiveTab('ORDER');
+        return;
+      }
+      setActiveTab(tab);
+    },
+    [isOwner]
+  );
+
+  const handleEditOrderFromList = useCallback((orderToEdit: OrderRecord) => {
+    setEditingOrder(orderToEdit);
+    setOrderScreenMode('CREATE');
+    setActiveTab('ORDER');
+  }, []);
+
+  const handleSelectAdminSection = useCallback(
+    (nextSection: AdminSidebarSection) => {
+      if (!isOwner) return;
+      setAdminSection(nextSection);
+      setActiveTab('ADMIN');
+      setSidebarOpen(false);
+    },
+    [isOwner]
+  );
+
+  const handleOrderCreated = useCallback(
+    (newOrder: OrderRecord) => {
+      const creatorName = getOrderCreatedBy(newOrder, operatorName);
+      const stampedOrder: OrderRecord = {
+        ...newOrder,
+        createdBy: creatorName,
+        updatedAt: newOrder.updatedAt || new Date().toISOString(),
+      } as OrderRecord;
+      const normalizedStatus = normalizeAuditOrderStatus(
+        stampedOrder.status,
+        stampedOrder.isDraft
+      );
+
+      setOrders((prev) => {
+        const next = mergeOrdersByLatest(prev, [stampedOrder]);
+        void saveOrders(next).catch(() => {});
+        return next;
+      });
+
+      void appendAuditLogEntry({
+        brandName: AUDIT_BRAND_NAME,
+        module: 'ORDER',
+        action: 'ORDER_CREATED',
+        referenceId: stampedOrder.id,
+        title: `${stampedOrder.id} • ${
+          stampedOrder.customerName || 'Konsumen Umum'
+        }`,
+        detail: `Order dibuat oleh ${creatorName} (${
+          stampedOrder.items?.length ?? 0
+        } item • ${stampedOrder.fulfillment?.type ?? 'PICKUP'})`,
+        amount: stampedOrder.totalSellPrice,
+        statusTag: normalizedStatus,
+        actorName: creatorName,
+      });
+
+      void lanClientRef.current?.publishOrderCreated(stampedOrder);
+    },
+    [setOrders, lanClientRef, operatorName]
+  );
+
+  const handleUpdateOrder = useCallback(
+    (updated: OrderRecord) => {
+      const creatorName = getOrderCreatedBy(updated, operatorName);
+      const stampedOrder: OrderRecord = {
+        ...updated,
+        createdBy: creatorName,
+        updatedBy: operatorName,
+        updatedAt: new Date().toISOString(),
+      } as OrderRecord;
+
+      const prevOrder = orders.find((item) => item.id === stampedOrder.id);
+      const prevStatus = prevOrder
+        ? normalizeAuditOrderStatus(prevOrder.status, prevOrder.isDraft)
+        : null;
+      const nextStatus = normalizeAuditOrderStatus(
+        stampedOrder.status,
+        stampedOrder.isDraft
+      );
+      const statusChanged = prevStatus !== null && prevStatus !== nextStatus;
+
+      setOrders((prev) => {
+        const next = mergeOrdersByLatest(prev, [stampedOrder]);
+        void saveOrders(next).catch(() => {});
+        return next;
+      });
+
+      void appendAuditLogEntry({
+        brandName: AUDIT_BRAND_NAME,
+        module: 'ORDER',
+        action: statusChanged ? 'ORDER_STATUS_CHANGED' : 'ORDER_UPDATED',
+        referenceId: stampedOrder.id,
+        title: `${stampedOrder.id} • ${
+          stampedOrder.customerName || 'Konsumen Umum'
+        }`,
+        detail: statusChanged
+          ? `${operatorName} mengubah status dari ${prevStatus} → ${nextStatus}`
+          : `${operatorName} memperbarui detail order (${
+              stampedOrder.items?.length ?? 0
+            } item)`,
+        amount: stampedOrder.totalSellPrice,
+        statusTag: nextStatus,
+        actorName: operatorName,
+      });
+
+      setEditingOrder(null);
+      void lanClientRef.current?.publishOrderUpdated(stampedOrder);
+    },
+    [orders, setOrders, lanClientRef, operatorName]
+  );
+
+  const handleDeleteOrder = useCallback(
+    (orderId: string) => {
+      const targetOrder = orders.find((item) => item.id === orderId);
+
+      setOrders((prev) => {
+        const next = prev.filter((item) => item.id !== orderId);
+        void saveOrders(next).catch(() => {});
+        return next;
+      });
+
+      void appendAuditLogEntry({
+        brandName: AUDIT_BRAND_NAME,
+        module: 'ORDER',
+        action: 'ORDER_DELETED',
+        referenceId: orderId,
+        title: `${orderId} • ${
+          targetOrder?.customerName || 'Konsumen Umum'
+        }`,
+        detail: `Order dihapus oleh ${operatorName}`,
+        amount: targetOrder?.totalSellPrice,
+        statusTag: 'HAPUS',
+        actorName: operatorName,
+      });
+
+      setEditingOrder((prev) => (prev?.id === orderId ? null : prev));
+      void lanClientRef.current?.publishOrderDeleted(orderId);
+    },
+    [orders, setOrders, lanClientRef, operatorName]
+  );
+
+  const handleUpdateOrderStatusQuick = useCallback(
+    (orderId: string, nextStatus: 'DRAFT' | 'NEW' | 'SUKSES' | 'CANCEL') => {
+      const targetOrder = orders.find((item) => item.id === orderId);
+      if (!targetOrder) return;
+      handleUpdateOrder({
+        ...targetOrder,
+        status: nextStatus,
+        isDraft: nextStatus === 'DRAFT',
+      });
+    },
+    [orders, handleUpdateOrder]
+  );
+
+  const handleChangeCashExpensesWithAudit = useCallback(
+    (
+      nextOrUpdater:
+        | CashExpenseRecord[]
+        | ((prev: CashExpenseRecord[]) => CashExpenseRecord[])
+    ) => {
+      const prevList = cashExpenses;
+      const nextList =
+        typeof nextOrUpdater === 'function'
+          ? nextOrUpdater(prevList)
+          : nextOrUpdater;
+
+      const prevMap = new Map(prevList.map((item) => [item.id, item]));
+      const nextMap = new Map(nextList.map((item) => [item.id, item]));
+
+      for (const nextItem of nextList) {
+        const oldItem = prevMap.get(nextItem.id);
+        if (!oldItem) {
+          void appendAuditLogEntry({
+            brandName: AUDIT_BRAND_NAME,
+            module: 'KAS_KELUAR',
+            action: 'EXPENSE_CREATED',
+            referenceId: nextItem.id,
+            title: `${nextItem.category} • ${nextItem.description}`,
+            detail: `Pengeluaran dibuat oleh ${operatorName} (Tanggal ${
+              nextItem.expenseDate || '-'
+            })`,
+            amount: nextItem.amount,
+            statusTag: nextItem.category,
+            actorName: operatorName,
+          });
+        } else if (
+          oldItem.amount !== nextItem.amount ||
+          oldItem.description !== nextItem.description ||
+          oldItem.category !== nextItem.category ||
+          oldItem.expenseDate !== nextItem.expenseDate
+        ) {
+          void appendAuditLogEntry({
+            brandName: AUDIT_BRAND_NAME,
+            module: 'KAS_KELUAR',
+            action: 'EXPENSE_UPDATED',
+            referenceId: nextItem.id,
+            title: `${nextItem.category} • ${nextItem.description}`,
+            detail: `Pengeluaran diedit oleh ${operatorName}`,
+            amount: nextItem.amount,
+            statusTag: nextItem.category,
+            actorName: operatorName,
+          });
+        }
+      }
+
+      for (const oldItem of prevList) {
+        if (!nextMap.has(oldItem.id)) {
+          void appendAuditLogEntry({
+            brandName: AUDIT_BRAND_NAME,
+            module: 'KAS_KELUAR',
+            action: 'EXPENSE_DELETED',
+            referenceId: oldItem.id,
+            title: `${oldItem.category} • ${oldItem.description}`,
+            detail: `Pengeluaran dihapus oleh ${operatorName}`,
+            amount: oldItem.amount,
+            statusTag: oldItem.category,
+            actorName: operatorName,
+          });
+        }
+      }
+
+      onChangeCashExpenses(nextList);
+    },
+    [cashExpenses, onChangeCashExpenses, operatorName]
+  );
+
+  const handleChangeDebtsReceivablesWithAudit = useCallback(
+    (
+      nextOrUpdater:
+        | DebtReceivableRecord[]
+        | ((prev: DebtReceivableRecord[]) => DebtReceivableRecord[])
+    ) => {
+      const prevList = debtsReceivables;
+      const nextList =
+        typeof nextOrUpdater === 'function'
+          ? nextOrUpdater(prevList)
+          : nextOrUpdater;
+
+      const prevMap = new Map(prevList.map((item) => [item.id, item]));
+
+      for (const nextItem of nextList) {
+        const oldItem = prevMap.get(nextItem.id);
+        if (!oldItem) {
+          void appendAuditLogEntry({
+            brandName: AUDIT_BRAND_NAME,
+            module: 'HUTANG_PIUTANG',
+            action: 'DEBT_CREATED',
+            referenceId: nextItem.referenceOrderId || nextItem.id,
+            title: `${nextItem.type} • ${nextItem.partyName}`,
+            detail: `Dicatat oleh ${operatorName} • ${
+              nextItem.description || '-'
+            }`,
+            amount: nextItem.totalAmount,
+            statusTag: nextItem.status,
+            actorName: operatorName,
+          });
+        } else if (
+          oldItem.status !== 'LUNAS' &&
+          nextItem.status === 'LUNAS'
+        ) {
+          void appendAuditLogEntry({
+            brandName: AUDIT_BRAND_NAME,
+            module: 'HUTANG_PIUTANG',
+            action: 'DEBT_SETTLED',
+            referenceId: nextItem.referenceOrderId || nextItem.id,
+            title: `${nextItem.type} • ${nextItem.partyName}`,
+            detail: `Dilunasi oleh ${operatorName}`,
+            amount: nextItem.totalAmount,
+            statusTag: 'LUNAS',
+            actorName: operatorName,
+          });
+        }
+      }
+
+      onChangeDebtsReceivables(nextList);
+    },
+    [debtsReceivables, onChangeDebtsReceivables, operatorName]
+  );
+
+  const combinedItemsForStockCheck = useMemo(() => {
+    const orderItems = orders.flatMap((o) => o.items ?? []);
+    return [...draftOrderItems, ...orderItems];
+  }, [draftOrderItems, orders]);
+
+  const isCreateOrderActive = activeTab === 'ORDER';
+  const isListOrderActive = activeTab === 'ORDERS';
+
+  return (
+    <div
+      className="w-full min-h-screen flex flex-col"
+      style={{ backgroundColor: PND_ACCENT.canvas, color: PND_ACCENT.navy }}
+    >
+      <TopBar
+        operatorName={operatorName}
+        actorRole={actorRole}
+        lanStatus={lanStatus}
+        lastRemoteActor={lastRemoteActor}
+        onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
+        onLogout={() => {
+          setSidebarOpen(false);
+          onLogout();
+        }}
+      />
+
+      <main className="w-full max-w-none flex-1 pb-24">
+        {activeTab === 'DASHBOARD' && (
+          <div className="w-full flex flex-col gap-4">
+            <DashboardHome
+              orders={orders}
+              stocks={stocks}
+              vendors={vendors}
+              pricingConfig={pricingConfig}
+              operatorName={operatorName}
+              isAdmin={isOwner}
+              whatsappAdminNumber={WHATSAPP_KAOSLAB_NUMBER}
+              onNavigateTab={handleNavigateTab}
+              onSelectOrder={() => handleNavigateTab('ORDERS')}
+              onUpdateOrderStatus={handleUpdateOrderStatusQuick}
+            />
+
+            <div className="w-full px-4 sm:px-6 lg:px-8">
+              <OrderExportCard
+                orders={orders}
+                operatorName={`${operatorName} (${actorRole})`}
+                includeFinancials={isOwner}
+                brandName={AUDIT_BRAND_NAME}
+              />
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'ORDER' && (
+          <div className="w-full px-4 sm:px-6 lg:px-8 py-4">
+            <OrderScreen
+              key={editingOrder?.id ?? orderScreenMode}
+              products={products}
+              dtfPrices={dtfPrices}
+              vendors={vendors}
+              pricingConfig={pricingConfig}
+              stocks={stocks}
+              onChangeStocks={setStocks}
+              orders={orders}
+              initialMode={orderScreenMode}
+              editingOrder={editingOrder}
+              onClearEditingOrder={() => setEditingOrder(null)}
+              onNavigateToList={() => handleNavigateTab('ORDERS')}
+              isAdmin={isOwner}
+              operatorName={operatorName}
+              whatsappAdminNumber={WHATSAPP_KAOSLAB_NUMBER}
+              onOrderCreated={handleOrderCreated}
+              onUpdateOrder={handleUpdateOrder}
+              onDeleteOrder={handleDeleteOrder}
+              onActiveDraftChange={setDraftOrderItems}
+            />
+          </div>
+        )}
+
+        {activeTab === 'ORDERS' && (
+          <div className="w-full px-4 sm:px-6 lg:px-8 py-4 flex flex-col gap-4">
+            <OrderListScreen
+              orders={orders}
+              isAdmin={isOwner}
+              operatorName={operatorName}
+              brandName={AUDIT_BRAND_NAME}
+              onEditOrder={handleEditOrderFromList}
+              onDeleteOrder={handleDeleteOrder}
+              onNavigateCreateOrder={() => handleNavigateTab('ORDER')}
+            />
+
+            <OrderExportCard
+              orders={orders}
+              operatorName={`${operatorName} (${actorRole})`}
+              includeFinancials={isOwner}
+              brandName={AUDIT_BRAND_NAME}
+            />
+          </div>
+        )}
+
+        {activeTab === 'ADMIN' && isOwner && (
+          <div className="w-full px-4 sm:px-6 lg:px-8 py-4 flex flex-col gap-4">
+            {adminSection === 'ACCOUNT' && (
+              <>
+                <div
+                  className="rounded-2xl p-4 border"
+                  style={{
+                    backgroundColor: PND_ACCENT.white,
+                    borderColor: PND_ACCENT.border,
+                  }}
+                >
+                  <div
+                    className="text-sm font-extrabold"
+                    style={{ color: PND_ACCENT.navy }}
+                  >
+                    Info Akun Aktif
+                  </div>
+                  <div className="text-xs mt-1">
+                    Nama: {operatorName} • Role: {actorRole}
+                  </div>
+                  <div
+                    className="text-xs font-bold mt-1"
+                    style={{ color: PND_ACCENT.pinkDark }}
+                  >
+                    Total akun terdaftar: {staffAccounts.length} akun
+                  </div>
+                </div>
+
+                <StaffAccountManager
+                  actorRole={actorRole}
+                  actorName={operatorName}
+                  accounts={staffAccounts}
+                  onChangeAccounts={onChangeUserAccounts}
+                />
+              </>
+            )}
+
+            {adminSection === 'FINANCE' && (
+              <FinanceScreen
+                orders={orders}
+                vendors={vendors}
+                activeVendorId={pricingConfig.activeVendorId}
+                operatorName={operatorName}
+                cashExpenses={cashExpenses}
+                onChangeCashExpenses={handleChangeCashExpensesWithAudit}
+                debtsReceivables={debtsReceivables}
+                onChangeDebtsReceivables={handleChangeDebtsReceivablesWithAudit}
+              />
+            )}
+
+            {adminSection === 'AUDIT_LOG' && (
+              <AuditLog
+                orders={orders}
+                cashExpenses={cashExpenses}
+                debtsReceivables={debtsReceivables}
+                operatorName={operatorName}
+                brandName={AUDIT_BRAND_NAME}
+                onSelectOrder={handleEditOrderFromList}
+              />
+            )}
+
+            {adminSection === 'LAN' && (
+              <CloudSyncCard
+                lanEnabled={lanEnabled}
+                lanServerUrl={lanServerUrl}
+                roomId={DEFAULT_LAN_ROOM_ID}
+                lanStatus={lanStatus}
+                lanStatusDetail={lanStatusDetail}
+                lastRemoteActor={lastRemoteActor}
+                onApplyServerUrl={(cleaned) => {
+                  setLanServerUrl(cleaned);
+                  setLanEnabled(true);
+                  onForceReconnectLan(cleaned, true);
+                }}
+                onToggleEnabled={() => {
+                  const nextEnabled = !lanEnabled;
+                  setLanEnabled(nextEnabled);
+                  onForceReconnectLan(lanServerUrl, nextEnabled);
+                }}
+                onManualSync={onManualLanSync}
+              />
+            )}
+
+            {adminSection === 'PRICING' && (
+              <KaosLabAdminPanel
+                key="admin-page-pricing"
+                products={products}
+                onChangeProducts={setProducts}
+                pricingConfig={pricingConfig}
+                onChangePricingConfig={setPricingConfig}
+              />
+            )}
+
+            {adminSection === 'DTF_VENDOR' && (
+              <KaosLabDtfVendorTab
+                key="admin-page-dtf-vendor"
+                dtfPrices={dtfPrices}
+                onChangeDtfPrices={setDtfPrices}
+                vendors={vendors}
+                onChangeVendors={setVendors}
+                pricingConfig={pricingConfig}
+                onChangePricingConfig={setPricingConfig}
+              />
+            )}
+
+            {adminSection === 'STOCK' && (
+              <KaosLabStockTab
+                key="admin-page-stock"
+                products={products}
+                stocks={stocks}
+                onChangeStocks={setStocks}
+                orders={orders}
+                activeOrderItemsForStockCheck={combinedItemsForStockCheck}
+              />
+            )}
+          </div>
+        )}
+      </main>
+
+      <SideBar
+        visible={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        operatorName={operatorName}
+        actorRole={actorRole}
+        isOwner={isOwner}
+        lanStatus={lanStatus}
+        roomId={DEFAULT_LAN_ROOM_ID}
+        isAdminTabActive={activeTab === 'ADMIN'}
+        adminSection={adminSection}
+        onSelectAdminSection={handleSelectAdminSection}
+        onNavigateHome={() => handleNavigateTab('DASHBOARD')}
+        onLogout={onLogout}
+      />
+
+      <FloatingDock
+        isHomeActive={activeTab === 'DASHBOARD'}
+        isCreateOrderActive={isCreateOrderActive}
+        isListOrderActive={isListOrderActive}
+        onNavigateHome={() => handleNavigateTab('DASHBOARD')}
+        onNavigateCreateOrder={() => handleNavigateTab('ORDER')}
+        onNavigateOrderList={() => handleNavigateTab('ORDERS')}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [publicView, setPublicView] = useState<'HOME' | 'LOGIN'>('HOME');
+  const [preferredLoginRole, setPreferredLoginRole] =
+    useState<StaffLoginRole>('STAFF');
+
+  const [staffAccounts, setUserAccounts] = useState<KaosLabUserAccount[]>(
+    DEFAULT_OWNER_ACCOUNTS
+  );
+
+  const [products, setProducts] = useState<Product[]>(DEFAULT_PRODUCTS);
+  const [dtfPrices, setDtfPrices] = useState<DtfPriceItem[]>(DEFAULT_DTF_PRICES);
+  const [vendors, setVendors] = useState<Vendor[]>(DEFAULT_VENDORS);
+  const [pricingConfig, setPricingConfig] = useState<PricingConfig>(
+    DEFAULT_PRICING_CONFIG
+  );
+  const [stocks, setStocks] = useState<StockItem[]>([]);
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [cashExpenses, setCashExpenses] = useState<CashExpenseRecord[]>([]);
+  const [debtsReceivables, setDebtsReceivables] = useState<
+    DebtReceivableRecord[]
+  >([]);
+  const [priceLogs, setPriceLogs] = useState<PriceChangeLog[]>([]);
+
+  const [lanEnabled, setLanEnabled] = useState<boolean>(true);
+  const [lanServerUrl, setLanServerUrl] = useState<string>(
+    DEFAULT_LAN_SERVER_URL
+  );
+  const [lanStatus, setLanStatus] = useState<LanConnectionStatus>('OFFLINE');
+  const [lanStatusDetail, setLanStatusDetail] = useState<string>(
+    'Menunggu koneksi Supabase Cloud'
+  );
+  const [lastRemoteActor, setLastRemoteActor] = useState<string>('');
+  const [isHydrated, setIsHydrated] = useState<boolean>(false);
+  const [splashTimerDone, setSplashTimerDone] = useState<boolean>(false);
+
+  const deviceIdRef = useRef<string>(
+    `DEV-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+  );
+  const lanClientRef = useRef<KaosLabLanSyncClient | null>(null);
+  const isApplyingRemoteRef = useRef<boolean>(false);
+  const lastPublishedSigRef = useRef<string>('');
+  const publishTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const actorRole: KaosLabRole = useMemo(() => {
+    if (!session) return 'STAFF';
+    if (session.kaosLabRole) return session.kaosLabRole;
+    return session.role === 'ADMIN' ? 'OWNER' : 'STAFF';
+  }, [session]);
+
+  const isOwner = actorRole === 'OWNER';
+
+  const operatorName = useMemo(() => {
+    if (!session) return 'Operator KaosLab';
+    const matchedAccount = session.userId
+      ? staffAccounts.find((acc) => acc.id === session.userId)
+      : undefined;
+    return resolveCleanOperatorName(
+      session.operatorName || matchedAccount?.name
+    );
+  }, [session, staffAccounts]);
+
+  const latestRef = useRef({
+    orders,
+    staffAccounts,
+    cashExpenses,
+    debtsReceivables,
+    products,
+    dtfPrices,
+    vendors,
+    pricingConfig,
+    stocks,
+    priceLogs,
+    operatorName,
+  });
+
+  latestRef.current = {
+    orders,
+    staffAccounts,
+    cashExpenses,
+    debtsReceivables,
+    products,
+    dtfPrices,
+    vendors,
+    pricingConfig,
+    stocks,
+    priceLogs,
+    operatorName,
+  };
+
+  useEffect(() => {
+    let mounted = true;
+    void (async () => {
+      try {
+        setStorageAdapter(webLocalStorageAdapter);
+        const [saved, rawSession] = await Promise.all([
+          loadAllKaosLabData(),
+          webLocalStorageAdapter.getItem(AUTH_SESSION_STORAGE_KEY),
+        ]);
+        if (!mounted) return;
+
+        if (rawSession) {
+          try {
+            const parsedSession = JSON.parse(rawSession) as AuthSession;
+            if (parsedSession && typeof parsedSession === 'object') {
+              setSession({
+                ...parsedSession,
+                operatorName: resolveCleanOperatorName(
+                  parsedSession.operatorName
+                ),
+              });
+            }
+          } catch {
+            // Abaikan sesi rusak
+          }
+        }
+
+        if (saved.orders?.length) setOrders(saved.orders);
+        if (saved.userAccounts?.length) setUserAccounts(saved.userAccounts);
+        if (saved.cashExpenses?.length) setCashExpenses(saved.cashExpenses);
+        if (saved.debtsReceivables?.length) {
+          setDebtsReceivables(saved.debtsReceivables);
+        }
+        if (saved.products?.length) setProducts(saved.products);
+        if (saved.dtfPrices?.length) setDtfPrices(saved.dtfPrices);
+        if (saved.vendors?.length) setVendors(saved.vendors);
+        if (saved.pricingConfig) setPricingConfig(saved.pricingConfig);
+        if (saved.stocks?.length) setStocks(saved.stocks);
+        if (saved.priceLogs?.length) setPriceLogs(saved.priceLogs);
+        if (saved.lanSettings) {
+          setLanEnabled(Boolean(saved.lanSettings.enabled));
+          const savedUrl = (saved.lanSettings.serverUrl || '').trim();
+          setLanServerUrl(
+            savedUrl && savedUrl.includes('supabase.co')
+              ? savedUrl
+              : SUPABASE_PROJECT_URL
+          );
+        }
+      } catch {
+        // Fallback ke state default
+      } finally {
+        if (mounted) {
+          setIsHydrated(true);
+        }
+      }
+    })();
+
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const handleAuthenticated = useCallback((nextSession: AuthSession) => {
+    const normalizedSession: AuthSession = {
+      ...nextSession,
+      operatorName: resolveCleanOperatorName(nextSession.operatorName),
+    };
+    setSession(normalizedSession);
+    setPublicView('HOME');
+    lanClientRef.current?.updateConfig({
+      operatorName: normalizedSession.operatorName,
+    });
+    void webLocalStorageAdapter.setItem(
+      AUTH_SESSION_STORAGE_KEY,
+      JSON.stringify(normalizedSession)
+    );
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    setSession(null);
+    setPublicView('HOME');
+    void webLocalStorageAdapter.removeItem(AUTH_SESSION_STORAGE_KEY);
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSplashTimerDone(true);
+    }, SPLASH_DURATION_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!isHydrated) return;
+    void saveLanSyncSettings({
+      enabled: lanEnabled,
+      serverUrl: lanServerUrl,
+      roomId: DEFAULT_LAN_ROOM_ID,
+    }).catch(() => {});
+  }, [isHydrated, lanEnabled, lanServerUrl]);
+
+  const withRemoteGuard = useCallback((fn: () => void) => {
+    isApplyingRemoteRef.current = true;
+    try {
+      fn();
+    } finally {
+      window.setTimeout(() => {
+        isApplyingRemoteRef.current = false;
+      }, 200);
+    }
+  }, []);
+
+  const applyRemoteSnapshot = useCallback(
+    (snapshot: KaosLabLanSnapshot, actor?: string) => {
+      withRemoteGuard(() => {
+        if (Array.isArray(snapshot.orders)) {
+          const remoteOrders = snapshot.orders ?? [];
+          setOrders((prev) => {
+            const merged = mergeOrdersByLatest(prev, remoteOrders);
+            void saveOrders(merged).catch(() => {});
+            return merged;
+          });
+        }
+
+        const remoteAccounts = snapshot.staffAccounts ?? snapshot.staffAccounts;
+        if (Array.isArray(remoteAccounts)) {
+          setUserAccounts((prev) => {
+            const merged = mergeStaffAccountsByLatest(
+              prev as unknown as LanStaffAccount[],
+              remoteAccounts as unknown as LanStaffAccount[]
+            ) as unknown as KaosLabUserAccount[];
+            void saveUserAccounts(merged).catch(() => {});
+            return merged;
+          });
+        }
+
+        if (Array.isArray(snapshot.cashExpenses)) {
+          const remoteExpenses = snapshot.cashExpenses ?? [];
+          setCashExpenses((prev) => {
+            const merged = mergeCashExpensesByLatest(prev, remoteExpenses);
+            void saveCashExpenses(merged).catch(() => {});
+            return merged;
+          });
+        }
+
+        if (Array.isArray(snapshot.debtsReceivables)) {
+          const remoteDebts = snapshot.debtsReceivables ?? [];
+          setDebtsReceivables((prev) => {
+            const merged = mergeDebtsReceivablesByLatest(prev, remoteDebts);
+            void saveDebtsReceivables(merged).catch(() => {});
+            return merged;
+          });
+        }
+
+        if (Array.isArray(snapshot.products) && snapshot.products.length > 0) {
+          setProducts(snapshot.products ?? []);
+        }
+
+        if (Array.isArray(snapshot.dtfPrices) && snapshot.dtfPrices.length > 0) {
+          setDtfPrices(snapshot.dtfPrices ?? []);
+        }
+
+        if (Array.isArray(snapshot.vendors) && snapshot.vendors.length > 0) {
+          setVendors(snapshot.vendors ?? []);
+        }
+
+        if (snapshot.pricingConfig) {
+          setPricingConfig(snapshot.pricingConfig);
+        }
+
+        if (Array.isArray(snapshot.stocks)) {
+          setStocks(snapshot.stocks ?? []);
+        }
+
+        if (Array.isArray(snapshot.priceLogs)) {
+          setPriceLogs(snapshot.priceLogs ?? []);
+        }
+
+        if (actor) {
+          setLastRemoteActor(actor);
+        }
+      });
+    },
+    [withRemoteGuard]
+  );
+
+  const buildSnapshotPayload = useCallback((): KaosLabLanSnapshot => {
+    const cur = latestRef.current;
+    return {
+      updatedAt: new Date().toISOString(),
+      updatedBy: cur.operatorName,
+      orders: cur.orders,
+      staffAccounts: cur.staffAccounts as unknown as LanStaffAccount[],
+      cashExpenses: cur.cashExpenses,
+      debtsReceivables: cur.debtsReceivables,
+      products: cur.products,
+      dtfPrices: cur.dtfPrices,
+      vendors: cur.vendors,
+      pricingConfig: cur.pricingConfig,
+      stocks: cur.stocks,
+      priceLogs: cur.priceLogs,
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isHydrated) return;
+
+    const client = new KaosLabLanSyncClient(
+      {
+        serverUrl: lanServerUrl,
+        roomId: DEFAULT_LAN_ROOM_ID,
+        deviceId: deviceIdRef.current,
+        operatorName,
+        enabled: lanEnabled,
+      },
+      {
+        onConnectionChange: (status, detail) => {
+          setLanStatus(status);
+          if (detail) setLanStatusDetail(detail);
+        },
+        onSnapshotReceived: (snapshot) => {
+          applyRemoteSnapshot(snapshot, snapshot.updatedBy);
+        },
+        onOrderCreatedRemote: (order, actor) => {
+          withRemoteGuard(() => {
+            setOrders((prev) => {
+              const merged = mergeOrdersByLatest(prev, [order]);
+              void saveOrders(merged).catch(() => {});
+              return merged;
+            });
+            if (actor) setLastRemoteActor(actor);
+          });
+        },
+        onOrderUpdatedRemote: (order, actor) => {
+          withRemoteGuard(() => {
+            setOrders((prev) => {
+              const merged = mergeOrdersByLatest(prev, [order]);
+              void saveOrders(merged).catch(() => {});
+              return merged;
+            });
+            if (actor) setLastRemoteActor(actor);
+          });
+        },
+        onOrderDeletedRemote: (orderId, actor) => {
+          withRemoteGuard(() => {
+            setOrders((prev) => {
+              const next = prev.filter((item) => item.id !== orderId);
+              void saveOrders(next).catch(() => {});
+              return next;
+            });
+            if (actor) setLastRemoteActor(actor);
+          });
+        },
+      }
+    );
+
+    lanClientRef.current = client;
+    if (lanEnabled) {
+      client.connect();
+    }
+
+    return () => {
+      client.dispose();
+      if (lanClientRef.current === client) {
+        lanClientRef.current = null;
+      }
+    };
+  }, [
+    isHydrated,
+    lanEnabled,
+    lanServerUrl,
+    operatorName,
+    applyRemoteSnapshot,
+    withRemoteGuard,
+  ]);
+
+  useEffect(() => {
+    if (!isHydrated || !lanEnabled || isApplyingRemoteRef.current) return;
+
+    const snapshot = buildSnapshotPayload();
+    const sig = JSON.stringify({
+      o: (snapshot.orders ?? []).length,
+      u: (snapshot.staffAccounts ?? []).length,
+      e: (snapshot.cashExpenses ?? []).length,
+      d: (snapshot.debtsReceivables ?? []).length,
+      p: (snapshot.products ?? []).length,
+      dtf: (snapshot.dtfPrices ?? []).length,
+      v: (snapshot.vendors ?? []).length,
+      s: (snapshot.stocks ?? []).length,
+      cfg: snapshot.pricingConfig,
+    });
+
+    if (sig === lastPublishedSigRef.current) return;
+    lastPublishedSigRef.current = sig;
+
+    if (publishTimerRef.current) {
+      window.clearTimeout(publishTimerRef.current);
+    }
+
+    publishTimerRef.current = window.setTimeout(() => {
+      void lanClientRef.current?.publishFullSnapshot(buildSnapshotPayload());
+    }, 600);
+
+    return () => {
+      if (publishTimerRef.current) {
+        window.clearTimeout(publishTimerRef.current);
+      }
+    };
+  }, [
+    isHydrated,
+    lanEnabled,
+    orders,
+    staffAccounts,
+    cashExpenses,
+    debtsReceivables,
+    products,
+    dtfPrices,
+    vendors,
+    pricingConfig,
+    stocks,
+    buildSnapshotPayload,
+  ]);
+
+  const handleForceReconnectLan = useCallback(
+    (nextUrl?: string, enable?: boolean) => {
+      const targetUrl = (nextUrl ?? lanServerUrl).trim() || SUPABASE_PROJECT_URL;
+      const shouldEnable = enable ?? lanEnabled;
+      lanClientRef.current?.updateConfig({
+        serverUrl: targetUrl,
+        enabled: shouldEnable,
+      });
+      if (shouldEnable) {
+        lanClientRef.current?.connect();
+      } else {
+        lanClientRef.current?.disconnect();
+      }
+    },
+    [lanServerUrl, lanEnabled]
+  );
+
+  const handleManualLanSync = useCallback(() => {
+    void lanClientRef.current?.publishFullSnapshot(buildSnapshotPayload());
+  }, [buildSnapshotPayload]);
+
+  const handleChangeUserAccounts = useCallback(
+    (
+      nextOrUpdater:
+        | KaosLabUserAccount[]
+        | ((prev: KaosLabUserAccount[]) => KaosLabUserAccount[])
+    ) => {
+      setUserAccounts((prev) => {
+        const next =
+          typeof nextOrUpdater === 'function'
+            ? nextOrUpdater(prev)
+            : nextOrUpdater;
+        void saveUserAccounts(next).catch(() => {});
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleChangeCashExpenses = useCallback(
+    (
+      nextOrUpdater:
+        | CashExpenseRecord[]
+        | ((prev: CashExpenseRecord[]) => CashExpenseRecord[])
+    ) => {
+      setCashExpenses((prev) => {
+        const next =
+          typeof nextOrUpdater === 'function'
+            ? nextOrUpdater(prev)
+            : nextOrUpdater;
+        void saveCashExpenses(next).catch(() => {});
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleChangeDebtsReceivables = useCallback(
+    (
+      nextOrUpdater:
+        | DebtReceivableRecord[]
+        | ((prev: DebtReceivableRecord[]) => DebtReceivableRecord[])
+    ) => {
+      setDebtsReceivables((prev) => {
+        const next =
+          typeof nextOrUpdater === 'function'
+            ? nextOrUpdater(prev)
+            : nextOrUpdater;
+        void saveDebtsReceivables(next).catch(() => {});
+        return next;
+      });
+    },
+    []
+  );
+
+  const handlePublicOrderCreated = useCallback(
+    (newOrder: OrderRecord) => {
+      const creatorName = getOrderCreatedBy(newOrder, 'Konsumen Web');
+      const stampedOrder: OrderRecord = {
+        ...newOrder,
+        createdBy: creatorName,
+        updatedAt: newOrder.updatedAt || new Date().toISOString(),
+      } as OrderRecord;
+      const normalizedStatus = normalizeAuditOrderStatus(
+        stampedOrder.status,
+        stampedOrder.isDraft
+      );
+
+      setOrders((prev) => {
+        const next = mergeOrdersByLatest(prev, [stampedOrder]);
+        void saveOrders(next).catch(() => {});
+        return next;
+      });
+
+      void appendAuditLogEntry({
+        brandName: AUDIT_BRAND_NAME,
+        module: 'ORDER',
+        action: 'ORDER_CREATED',
+        referenceId: stampedOrder.id,
+        title: `${stampedOrder.id} • ${
+          stampedOrder.customerName || 'Konsumen Umum'
+        }`,
+        detail: `Order konsumen via HomePage (${
+          stampedOrder.items?.length ?? 0
+        } item • ${stampedOrder.fulfillment?.type ?? 'PICKUP'})`,
+        amount: stampedOrder.totalSellPrice,
+        statusTag: normalizedStatus,
+        actorName: creatorName,
+      });
+
+      void lanClientRef.current?.publishOrderCreated(stampedOrder);
+    },
+    []
+  );
+
+  if (!isHydrated || !splashTimerDone) {
+    return <SplashView />;
+  }
+
+  if (!session) {
+    if (publicView === 'LOGIN') {
+      return (
+        <div
+          className="w-full min-h-screen flex flex-col"
+          style={{ backgroundColor: PND_ACCENT.canvas }}
+        >
+          <div className="w-full max-w-md mx-auto px-4 pt-4 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setPublicView('HOME')}
+              className="px-3.5 py-2 rounded-xl text-xs font-extrabold border cursor-pointer"
+              style={{
+                backgroundColor: PND_ACCENT.white,
+                borderColor: PND_ACCENT.border,
+                color: PND_ACCENT.navy,
+              }}
+            >
+              ← Kembali ke Halaman Utama &amp; Pemesanan
+            </button>
+
+            <span
+              className="px-3 py-1.5 rounded-xl text-[11px] font-extrabold border"
+              style={{
+                backgroundColor: PND_ACCENT.pinkSoft,
+                borderColor: PND_ACCENT.pinkBorder,
+                color: PND_ACCENT.pinkDark,
+              }}
+            >
+              Role: {preferredLoginRole}
+            </span>
+          </div>
+
+          <AuthScreen
+            accounts={staffAccounts}
+            onAuthenticated={handleAuthenticated}
+          />
+        </div>
+      );
+    }
+
+    return (
+      <div
+        className="w-full min-h-screen"
+        style={{ backgroundColor: PND_ACCENT.canvas }}
+      >
+        <div className="w-full min-w-0 min-h-screen bg-white text-slate-900 flex flex-col">
+          <HomePageScreen
+            brandName={AUDIT_BRAND_NAME}
+            products={products}
+            dtfPrices={dtfPrices}
+            vendors={vendors}
+            pricingConfig={pricingConfig}
+            stocks={stocks}
+            orders={orders}
+            isAdmin={isOwner}
+            whatsappAdminNumber={WHATSAPP_KAOSLAB_NUMBER}
+            operatorName={operatorName}
+            onOrderCreated={handlePublicOrderCreated}
+            onUpdateOrder={(updated) => {
+              setOrders((prev) => {
+                const next = mergeOrdersByLatest(prev, [updated]);
+                void saveOrders(next).catch(() => {});
+                return next;
+              });
+            }}
+            onOpenStaffLogin={(role) => {
+              setPreferredLoginRole(role);
+              setPublicView('LOGIN');
+            }}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <KaosLabShell
+      session={session}
+      onLogout={handleLogout}
+      staffAccounts={staffAccounts}
+      onChangeUserAccounts={handleChangeUserAccounts}
+      actorRole={actorRole}
+      isOwner={isOwner}
+      operatorName={operatorName}
+      products={products}
+      setProducts={setProducts}
+      dtfPrices={dtfPrices}
+      setDtfPrices={setDtfPrices}
+      vendors={vendors}
+      setVendors={setVendors}
+      pricingConfig={pricingConfig}
+      setPricingConfig={setPricingConfig}
+      stocks={stocks}
+      setStocks={setStocks}
+      orders={orders}
+      setOrders={setOrders}
+      cashExpenses={cashExpenses}
+      onChangeCashExpenses={handleChangeCashExpenses}
+      debtsReceivables={debtsReceivables}
+      onChangeDebtsReceivables={handleChangeDebtsReceivables}
+      lanEnabled={lanEnabled}
+      setLanEnabled={setLanEnabled}
+      lanServerUrl={lanServerUrl}
+      setLanServerUrl={setLanServerUrl}
+      lanStatus={lanStatus}
+      lanStatusDetail={lanStatusDetail}
+      lastRemoteActor={lastRemoteActor}
+      lanClientRef={lanClientRef}
+      onForceReconnectLan={handleForceReconnectLan}
+      onManualLanSync={handleManualLanSync}
+    />
+  );
+}
