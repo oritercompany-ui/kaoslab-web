@@ -85,7 +85,7 @@ const QUICK_POSITIONS = [
   'Punggung Penuh',
   'Lengan',
 ];
-const QUICK_PRINT_SIZES: readonly DtfSizeCode[] = DTF_SIZE_CODES;
+
 const WEEKDAY_LABELS = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
 
 const PALETTE = {
@@ -172,55 +172,57 @@ function normalizeStatusValue(raw?: unknown, isDraft?: boolean): OrderStatus {
   return 'NEW';
 }
 
-function createEmptyDtfSide(
-  defaultDtf?: DtfPriceItem,
-  customPositions?: string[]
-): DtfSideItem {
-  const pos =
-    (customPositions && customPositions[0]) ||
-    QUICK_POSITIONS[0] ||
-    'Dada Kiri';
-  const resolvedCode = toDtfSizeCode(defaultDtf?.code, 'A4');
-  const defaultPrice = defaultDtf?.retailPrice ?? 25000;
+function getProductModelLabel(product?: Product | null): string {
+  if (!product) return '';
+  const rawModel = (product as Product & { model?: string }).model;
+  if (rawModel && String(rawModel).trim()) {
+    return String(rawModel).trim();
+  }
+  if (product.sleeve === 'CUSTOM' && product.customSleeveName?.trim()) {
+    return product.customSleeveName.trim();
+  }
+  return `${product.sleeve || 'Pendek'} Fit`;
+}
+
+function findMasterProduct(
+  products: Product[],
+  block: Pick<ShirtOrderBlock, 'productId' | 'productName'>
+): Product | undefined {
+  if (block.productId) {
+    const byId = products.find((p) => p.id === block.productId);
+    if (byId) return byId;
+  }
+  const cleanName = block.productName.trim().toLowerCase();
+  if (!cleanName) return undefined;
+  return products.find((p) => p.name.trim().toLowerCase() === cleanName);
+}
+
+function createEmptyDtfSide(): DtfSideItem {
   return {
     id: uid('SIDE'),
-    position: pos,
-    printSizeLabel: defaultDtf?.label || resolvedCode,
-    dtfCode: resolvedCode,
+    position: '',
+    printSizeLabel: '',
+    dtfCode: 'CUSTOM',
     sideNotes: '',
-    unitPrice: defaultPrice,
-    customPrice: defaultPrice,
+    unitPrice: 0,
+    customPrice: undefined,
   };
 }
 
-function createShirtBlock(params: {
-  products: Product[];
-  dtfPrices: DtfPriceItem[];
-  customPositions?: string[];
-  seedIndex?: number;
-}): ShirtOrderBlock {
-  const { products, dtfPrices, customPositions, seedIndex = 0 } = params;
-  const activeProd =
-    products.find((p) => p.isActive !== false) ?? products[0] ?? null;
-  const defaultDtf =
-    dtfPrices.find((d) => d.isActive !== false) ?? dtfPrices[0] ?? undefined;
-
-  const initialSizeQty: SizeQuantityForm =
-    seedIndex === 0 ? { M: 1, L: 1 } : { M: 1 };
-
+function createEmptyShirtBlock(): ShirtOrderBlock {
   return {
     id: uid('BLK'),
-    productId: activeProd?.id ?? '',
-    productName: activeProd?.name ?? 'Kaos Polos Custom',
-    fabric: activeProd?.fabric ?? '',
-    gramasi: activeProd?.gramasi ?? '',
-    sleeve: toSleeveType(activeProd?.sleeve, 'Pendek'),
-    customSleeveName: activeProd?.customSleeveName ?? '',
-    color: activeProd?.colors?.[0] || 'Hitam',
-    sizeQuantities: initialSizeQty,
-    dtfSides: [createEmptyDtfSide(defaultDtf, customPositions)],
+    productId: '',
+    productName: '',
+    fabric: '',
+    gramasi: '',
+    sleeve: 'Pendek',
+    customSleeveName: '',
+    color: '',
+    sizeQuantities: {},
+    dtfSides: [createEmptyDtfSide()],
     blockNotes: '',
-    customShirtPrice: activeProd?.retailPrice ?? undefined,
+    customShirtPrice: undefined,
     subtotal: 0,
   };
 }
@@ -240,6 +242,7 @@ function computeBlockMetrics(params: {
   unitPricePerPc: number;
   priceMode: PriceMode;
   dtfUnitPrice: number;
+  matchedProduct?: Product;
 } {
   const { block, products, dtfPrices, pricingConfig, totalOrderQtyHint } =
     params;
@@ -254,18 +257,14 @@ function computeBlockMetrics(params: {
   const priceMode: PriceMode =
     effectiveQtyForMode >= wholesaleMin ? 'GROSIR' : 'RETAIL';
 
-  const matchedProduct = products.find(
-    (p) =>
-      (block.productId && p.id === block.productId) ||
-      p.name.trim().toLowerCase() === block.productName.trim().toLowerCase()
-  );
+  const matchedProduct = findMasterProduct(products, block);
 
   const catalogShirtBase =
     priceMode === 'GROSIR'
       ? Number(
-          matchedProduct?.wholesalePrice ?? matchedProduct?.retailPrice ?? 45000
+          matchedProduct?.wholesalePrice ?? matchedProduct?.retailPrice ?? 0
         )
-      : Number(matchedProduct?.retailPrice ?? 55000);
+      : Number(matchedProduct?.retailPrice ?? 0);
 
   const hasCustomShirt =
     typeof block.customShirtPrice === 'number' &&
@@ -307,13 +306,14 @@ function computeBlockMetrics(params: {
     const matchedDtf = dtfPrices.find(
       (d) =>
         (side.dtfCode && d.code === side.dtfCode) ||
-        d.label.trim().toLowerCase() ===
-          side.printSizeLabel.trim().toLowerCase()
+        (side.printSizeLabel.trim() &&
+          d.label.trim().toLowerCase() ===
+            side.printSizeLabel.trim().toLowerCase())
     );
     const dtfPrice =
       priceMode === 'GROSIR'
-        ? Number(matchedDtf?.wholesalePrice ?? matchedDtf?.retailPrice ?? 20000)
-        : Number(matchedDtf?.retailPrice ?? 25000);
+        ? Number(matchedDtf?.wholesalePrice ?? matchedDtf?.retailPrice ?? 0)
+        : Number(matchedDtf?.retailPrice ?? 0);
     perPcDtf += dtfPrice;
   }
 
@@ -331,6 +331,7 @@ function computeBlockMetrics(params: {
     unitPricePerPc,
     priceMode,
     dtfUnitPrice: perPcDtf,
+    matchedProduct,
   };
 }
 
@@ -500,12 +501,7 @@ export default function OrderScreen({
   const [orderNotes, setOrderNotes] = useState<string>('');
 
   const [shirtBlocks, setShirtBlocks] = useState<ShirtOrderBlock[]>(() => [
-    createShirtBlock({
-      products,
-      dtfPrices,
-      customPositions: pricingConfig.customPrintPositions,
-      seedIndex: 0,
-    }),
+    createEmptyShirtBlock(),
   ]);
 
   const [mockup, setMockup] = useState<UploadedAssetProof | null>(null);
@@ -515,13 +511,37 @@ export default function OrderScreen({
   const [paymentMethod, setPaymentMethod] =
     useState<PaymentMethod>('TRANSFER');
   const [paymentPreset, setPaymentPreset] =
-    useState<OrderPaymentCard['presetMode']>('DP_65');
+    useState<OrderPaymentCard['presetMode']>('MANUAL');
   const [deadlineDate, setDeadlineDate] = useState<string>(() =>
     getDefaultDeadlineIso()
   );
   const [calendarVisible, setCalendarVisible] = useState<boolean>(false);
   const [paidAmountInput, setPaidAmountInput] = useState<string>('');
   const [paymentNotes, setPaymentNotes] = useState<string>('');
+
+  const masterProducts = useMemo(
+    () => products.filter((p) => p.isActive !== false),
+    [products]
+  );
+
+  const masterProductCatalog = useMemo(
+    () => (masterProducts.length > 0 ? masterProducts : products),
+    [masterProducts, products]
+  );
+
+  const masterModels = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of masterProductCatalog) {
+      const m = getProductModelLabel(p);
+      if (m) set.add(m);
+    }
+    return Array.from(set);
+  }, [masterProductCatalog]);
+
+  const masterDtfList = useMemo(() => {
+    const active = dtfPrices.filter((d) => d.isActive !== false);
+    return active.length > 0 ? active : dtfPrices;
+  }, [dtfPrices]);
 
   const resetForm = useCallback(() => {
     setEditingOrderId(null);
@@ -530,27 +550,15 @@ export default function OrderScreen({
     setCustomerName('');
     setCustomerPhone('');
     setOrderNotes('');
-    setShirtBlocks([
-      createShirtBlock({
-        products,
-        dtfPrices,
-        customPositions: pricingConfig.customPrintPositions,
-        seedIndex: 0,
-      }),
-    ]);
+    setShirtBlocks([createEmptyShirtBlock()]);
     setMockup(null);
     setManualMockupUri('');
     setPaymentMethod('TRANSFER');
-    setPaymentPreset('DP_65');
+    setPaymentPreset('MANUAL');
     setDeadlineDate(getDefaultDeadlineIso());
     setPaidAmountInput('');
     setPaymentNotes('');
-  }, [
-    products,
-    dtfPrices,
-    pricingConfig.customPrintPositions,
-    onClearEditingOrder,
-  ]);
+  }, [onClearEditingOrder]);
 
   useEffect(() => {
     if (!editingOrder) return;
@@ -558,7 +566,7 @@ export default function OrderScreen({
     setSelectedStatus(
       normalizeStatusValue(editingOrder.status, editingOrder.isDraft)
     );
-    setCustomerName(editingOrder.customerName);
+    setCustomerName(editingOrder.customerName ?? '');
     setCustomerPhone(editingOrder.customerPhone ?? '');
     setOrderNotes(editingOrder.notes ?? '');
     if (
@@ -576,28 +584,28 @@ export default function OrderScreen({
       setShirtBlocks([
         {
           id: uid('BLK'),
-          productId: first?.productId,
-          productName: first?.productName || 'Kaos Polos',
+          productId: first?.productId ?? '',
+          productName: first?.productName ?? '',
           fabric: first?.fabric ?? '',
           gramasi: first?.gramasi ?? '',
           sleeve: toSleeveType(first?.sleeve, 'Pendek'),
-          customSleeveName: first?.customSleeveName,
-          color: first?.color || 'Hitam',
+          customSleeveName: first?.customSleeveName ?? '',
+          color: first?.color ?? '',
           sizeQuantities: rebuiltSizeQty,
           dtfSides: first?.dtfSides?.length
             ? first.dtfSides
             : [
                 {
                   id: uid('SIDE'),
-                  position: 'Depan Penuh',
-                  printSizeLabel: first?.dtfLabel || 'A4',
-                  dtfCode: toDtfSizeCode(first?.dtfSize, 'A4'),
-                  sideNotes: first?.notes,
-                  unitPrice: first?.pricing?.dtfUnitPrice ?? 25000,
-                  customPrice: first?.pricing?.dtfUnitPrice ?? 25000,
+                  position: '',
+                  printSizeLabel: first?.dtfLabel ?? '',
+                  dtfCode: toDtfSizeCode(first?.dtfSize, 'CUSTOM'),
+                  sideNotes: first?.notes ?? '',
+                  unitPrice: first?.pricing?.dtfUnitPrice ?? 0,
+                  customPrice: first?.pricing?.dtfUnitPrice,
                 },
               ],
-          blockNotes: first?.notes,
+          blockNotes: first?.notes ?? '',
           customShirtPrice: first?.pricing?.shirtBasePrice,
           subtotal: editingOrder.totalSellPrice || 0,
         },
@@ -610,9 +618,9 @@ export default function OrderScreen({
     setDeadlineDate(
       editingOrder.payment?.deadlineDate ?? getDefaultDeadlineIso()
     );
-    setPaidAmountInput(
-      String(editingOrder.payment?.paidAmount ?? editingOrder.paidAmount ?? 0)
-    );
+    const initialPaid =
+      editingOrder.payment?.paidAmount ?? editingOrder.paidAmount ?? 0;
+    setPaidAmountInput(initialPaid > 0 ? String(initialPaid) : '');
     setPaymentNotes(editingOrder.payment?.paymentNotes ?? '');
   }, [editingOrder]);
 
@@ -629,13 +637,13 @@ export default function OrderScreen({
       block: blk,
       metrics: computeBlockMetrics({
         block: blk,
-        products,
-        dtfPrices,
+        products: masterProductCatalog,
+        dtfPrices: masterDtfList,
         pricingConfig,
         totalOrderQtyHint: roughTotalQty,
       }),
     }));
-  }, [shirtBlocks, products, dtfPrices, pricingConfig]);
+  }, [shirtBlocks, masterProductCatalog, masterDtfList, pricingConfig]);
 
   const totalOrderQty = useMemo(
     () => computedBlocks.reduce((sum, item) => sum + item.metrics.totalQty, 0),
@@ -663,13 +671,19 @@ export default function OrderScreen({
     [grandTotalBill, parsedPaidAmount]
   );
 
-  useEffect(() => {
-    if (paymentPreset === 'DP_65') {
-      setPaidAmountInput(String(dp65Amount));
-    } else if (paymentPreset === 'FULL_100') {
-      setPaidAmountInput(String(grandTotalBill));
-    }
-  }, [paymentPreset, dp65Amount, grandTotalBill]);
+  const handleSelectPaymentPreset = useCallback(
+    (preset: OrderPaymentCard['presetMode']) => {
+      setPaymentPreset(preset);
+      if (preset === 'DP_65') {
+        setPaidAmountInput(String(dp65Amount));
+      } else if (preset === 'FULL_100') {
+        setPaidAmountInput(String(grandTotalBill));
+      } else {
+        setPaidAmountInput('');
+      }
+    },
+    [dp65Amount, grandTotalBill]
+  );
 
   const flattenedItems = useMemo<OrderItem[]>(() => {
     const activeVendor =
@@ -689,22 +703,24 @@ export default function OrderScreen({
         const unitSell = metrics.unitPricePerPc;
         const lineSubtotal = unitSell * qty;
         const shirtHpp =
-          Number(
-            products.find((p) => p.id === block.productId)?.shirtHppPerPcs ??
-              30000
-          ) * qty;
+          Number(metrics.matchedProduct?.shirtHppPerPcs ?? 0) * qty;
 
         items.push({
           id: `${block.id}-${sz}`,
-          productId: block.productId || 'PROD-CUSTOM',
-          productName: block.productName || 'Kaos Polos Custom',
-          sleeve: toSleeveType(block.sleeve, 'Pendek'),
-          customSleeveName: block.customSleeveName,
-          color: block.color || 'Hitam',
+          productId: metrics.matchedProduct?.id || block.productId || '',
+          productName:
+            metrics.matchedProduct?.name || block.productName || '',
+          sleeve: toSleeveType(
+            block.sleeve || metrics.matchedProduct?.sleeve,
+            'Pendek'
+          ),
+          customSleeveName:
+            block.customSleeveName || metrics.matchedProduct?.customSleeveName,
+          color: block.color || '',
           size: sz,
           qty,
-          dtfSize: toDtfSizeCode(firstSide?.dtfCode, 'A4'),
-          dtfLabel: firstSide?.printSizeLabel || 'A4',
+          dtfSize: toDtfSizeCode(firstSide?.dtfCode, 'CUSTOM'),
+          dtfLabel: firstSide?.printSizeLabel || 'CUSTOM',
           designPositions: totalSides,
           dtfSides: block.dtfSides,
           notes:
@@ -727,9 +743,9 @@ export default function OrderScreen({
             totalSellPrice: lineSubtotal,
           },
           hpp: {
-            vendorId: activeVendor?.id || 'VENDOR-DEFAULT',
-            vendorName: activeVendor?.name || 'Vendor DTF',
-            vendorPricePerMeter: activeVendor?.pricePerMeter ?? 85000,
+            vendorId: activeVendor?.id || '',
+            vendorName: activeVendor?.name || '',
+            vendorPricePerMeter: activeVendor?.pricePerMeter ?? 0,
             dtfMetersCharged: 0,
             shirtHppTotal: shirtHpp,
             dtfHppTotal: 0,
@@ -746,23 +762,15 @@ export default function OrderScreen({
     }
 
     return items;
-  }, [computedBlocks, products, vendors, pricingConfig.activeVendorId]);
+  }, [computedBlocks, vendors, pricingConfig.activeVendorId]);
 
   useEffect(() => {
     onActiveDraftChange?.(flattenedItems);
   }, [flattenedItems, onActiveDraftChange]);
 
   const handleAddShirtBlock = useCallback(() => {
-    setShirtBlocks((prev) => [
-      ...prev,
-      createShirtBlock({
-        products,
-        dtfPrices,
-        customPositions: pricingConfig.customPrintPositions,
-        seedIndex: prev.length,
-      }),
-    ]);
-  }, [products, dtfPrices, pricingConfig.customPrintPositions]);
+    setShirtBlocks((prev) => [...prev, createEmptyShirtBlock()]);
+  }, []);
 
   const handleRemoveShirtBlock = useCallback((blockId: string) => {
     setShirtBlocks((prev) =>
@@ -777,6 +785,79 @@ export default function OrderScreen({
       );
     },
     []
+  );
+
+  const handleSelectMasterProduct = useCallback(
+    (blockId: string, prod: Product) => {
+      const modelLabel = getProductModelLabel(prod);
+      updateShirtBlock(blockId, (blk) => {
+        const isSame = blk.productId === prod.id;
+        if (isSame) {
+          return {
+            ...blk,
+            productId: '',
+            productName: '',
+            fabric: '',
+            gramasi: '',
+            customSleeveName: '',
+            customShirtPrice: undefined,
+          };
+        }
+        return {
+          ...blk,
+          productId: prod.id,
+          productName: prod.name,
+          fabric: prod.fabric ?? '',
+          gramasi: prod.gramasi ?? '',
+          sleeve: toSleeveType(prod.sleeve, blk.sleeve || 'Pendek'),
+          customSleeveName:
+            prod.sleeve === 'CUSTOM'
+              ? prod.customSleeveName || modelLabel
+              : modelLabel,
+          color:
+            blk.color && prod.colors?.includes(blk.color) ? blk.color : '',
+          customShirtPrice: prod.retailPrice,
+        };
+      });
+    },
+    [updateShirtBlock]
+  );
+
+  const handleSelectMasterModel = useCallback(
+    (blockId: string, modelLabel: string) => {
+      updateShirtBlock(blockId, (blk) => {
+        const currentModel = getProductModelLabel(
+          findMasterProduct(masterProductCatalog, blk)
+        );
+        const isSame =
+          blk.customSleeveName === modelLabel || currentModel === modelLabel;
+        if (isSame) {
+          return {
+            ...blk,
+            customSleeveName: '',
+          };
+        }
+
+        const matchedProd = masterProductCatalog.find(
+          (p) => getProductModelLabel(p) === modelLabel
+        );
+
+        const nextSleeve: SleeveType = matchedProd
+          ? toSleeveType(matchedProd.sleeve, blk.sleeve)
+          : modelLabel.toLowerCase().includes('panjang')
+            ? 'Panjang'
+            : modelLabel.toLowerCase().includes('pendek')
+              ? 'Pendek'
+              : 'CUSTOM';
+
+        return {
+          ...blk,
+          sleeve: nextSleeve,
+          customSleeveName: modelLabel,
+        };
+      });
+    },
+    [masterProductCatalog, updateShirtBlock]
   );
 
   const handleSizeQtyChange = useCallback(
@@ -800,17 +881,12 @@ export default function OrderScreen({
 
   const handleAddDtfSide = useCallback(
     (blockId: string) => {
-      const defaultDtf =
-        dtfPrices.find((d) => d.isActive !== false) ?? dtfPrices[0];
       updateShirtBlock(blockId, (blk) => ({
         ...blk,
-        dtfSides: [
-          ...blk.dtfSides,
-          createEmptyDtfSide(defaultDtf, pricingConfig.customPrintPositions),
-        ],
+        dtfSides: [...blk.dtfSides, createEmptyDtfSide()],
       }));
     },
-    [dtfPrices, pricingConfig.customPrintPositions, updateShirtBlock]
+    [updateShirtBlock]
   );
 
   const handleRemoveDtfSide = useCallback(
@@ -927,6 +1003,10 @@ export default function OrderScreen({
       const enrichedBlocks: ShirtOrderBlock[] = computedBlocks.map(
         ({ block, metrics }) => ({
           ...block,
+          productId: metrics.matchedProduct?.id || block.productId || '',
+          productName: metrics.matchedProduct?.name || block.productName || '',
+          fabric: metrics.matchedProduct?.fabric ?? block.fabric ?? '',
+          gramasi: metrics.matchedProduct?.gramasi ?? block.gramasi ?? '',
           subtotal: metrics.subtotal,
         })
       );
@@ -1029,6 +1109,13 @@ export default function OrderScreen({
         className="hidden"
       />
 
+      <InlineCalendarPicker
+        visible={calendarVisible}
+        valueIso={deadlineDate}
+        onSelectDate={setDeadlineDate}
+        onClose={() => setCalendarVisible(false)}
+      />
+
       {/* HEADER PUTIH + PINK & BIRU NAVY */}
       <div
         className="rounded-[22px] p-3.5 border-[1.5px] flex flex-col gap-3"
@@ -1062,6 +1149,9 @@ export default function OrderScreen({
                 ? `Edit Order • ${editingOrderId}`
                 : 'Input Pesanan Baru'}
             </h1>
+            <p className="text-[11px]" style={{ color: PALETTE.muted }}>
+              Pilih produk &amp; model kaos dari master, lengkapi ukuran &amp; DTF, lalu simpan order.
+            </p>
           </div>
 
           {editingOrderId && (
@@ -1145,10 +1235,7 @@ export default function OrderScreen({
         </div>
 
         <label className="flex flex-col gap-1">
-          <span
-            className="text-xs font-bold"
-            style={{ color: PALETTE.muted }}
-          >
+          <span className="text-xs font-bold" style={{ color: PALETTE.muted }}>
             Nama Konsumen *
           </span>
           <input
@@ -1163,13 +1250,13 @@ export default function OrderScreen({
               color: PALETTE.ink,
             }}
           />
+          <span className="text-[11px]" style={{ color: PALETTE.muted }}>
+            Wajib diisi untuk identifikasi order dan nota konsumen.
+          </span>
         </label>
 
         <label className="flex flex-col gap-1">
-          <span
-            className="text-xs font-bold"
-            style={{ color: PALETTE.muted }}
-          >
+          <span className="text-xs font-bold" style={{ color: PALETTE.muted }}>
             Nomor WhatsApp Konsumen
           </span>
           <input
@@ -1184,16 +1271,19 @@ export default function OrderScreen({
               color: PALETTE.ink,
             }}
           />
+          <span className="text-[11px]" style={{ color: PALETTE.muted }}>
+            Digunakan untuk konfirmasi progres produksi atau pengiriman invoice.
+          </span>
         </label>
 
         <div className="flex flex-col gap-1">
-          <span
-            className="text-xs font-bold"
-            style={{ color: PALETTE.muted }}
-          >
+          <span className="text-xs font-bold" style={{ color: PALETTE.muted }}>
             Status Order
           </span>
-          <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-[11px]" style={{ color: PALETTE.muted }}>
+            Pilih tahap order saat ini.
+          </span>
+          <div className="flex items-center gap-2 flex-wrap pt-0.5">
             {ORDER_STATUS_CHOICES.map((st) => {
               const active = selectedStatus === st;
               return (
@@ -1216,10 +1306,7 @@ export default function OrderScreen({
         </div>
 
         <label className="flex flex-col gap-1">
-          <span
-            className="text-xs font-bold"
-            style={{ color: PALETTE.muted }}
-          >
+          <span className="text-xs font-bold" style={{ color: PALETTE.muted }}>
             Catatan Order
           </span>
           <input
@@ -1271,428 +1358,591 @@ export default function OrderScreen({
           </button>
         </div>
 
-        {computedBlocks.map(({ block, metrics }, idx) => (
-          <div
-            key={block.id}
-            className="rounded-2xl p-3 border flex flex-col gap-2.5"
-            style={{
-              backgroundColor: PALETTE.navySoft,
-              borderColor: PALETTE.navyBorder,
-            }}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 flex-wrap">
+        <p className="text-[11px]" style={{ color: PALETTE.muted }}>
+          Nama produk dan model kaos terhubung langsung ke master katalog produk.
+        </p>
+
+        {computedBlocks.map(({ block, metrics }, idx) => {
+          const activeModelLabel =
+            block.customSleeveName || getProductModelLabel(metrics.matchedProduct);
+          const colorOptions =
+            metrics.matchedProduct?.colors &&
+            metrics.matchedProduct.colors.length > 0
+              ? metrics.matchedProduct.colors
+              : [];
+
+          return (
+            <div
+              key={block.id}
+              className="rounded-2xl p-3 border flex flex-col gap-2.5"
+              style={{
+                backgroundColor: PALETTE.navySoft,
+                borderColor: PALETTE.navyBorder,
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span
+                    className="text-[13px] font-extrabold"
+                    style={{ color: PALETTE.navy }}
+                  >
+                    Blok #{idx + 1}
+                  </span>
+                  <span
+                    className="text-[10px] font-extrabold px-2 py-0.5 rounded-full border"
+                    style={{
+                      backgroundColor:
+                        metrics.priceMode === 'GROSIR'
+                          ? PALETTE.pinkSoft
+                          : PALETTE.white,
+                      borderColor:
+                        metrics.priceMode === 'GROSIR'
+                          ? PALETTE.pinkBorder
+                          : PALETTE.navyBorder,
+                      color:
+                        metrics.priceMode === 'GROSIR'
+                          ? PALETTE.pinkDark
+                          : PALETTE.navy,
+                    }}
+                  >
+                    {metrics.priceMode} • {metrics.totalQty} pcs
+                  </span>
+                </div>
+
+                {shirtBlocks.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveShirtBlock(block.id)}
+                    className="px-2.5 py-1 rounded-[9px] text-[11px] font-bold cursor-pointer"
+                    style={{
+                      backgroundColor: PALETTE.roseSoft,
+                      color: PALETTE.rose,
+                    }}
+                  >
+                    Hapus
+                  </button>
+                )}
+              </div>
+
+              {/* PILIH NAMA PRODUK DARI MASTER */}
+              <div className="flex flex-col gap-1">
+                <span
+                  className="text-xs font-bold"
+                  style={{ color: PALETTE.muted }}
+                >
+                  Nama Produk (Master Katalog)
+                </span>
+                <span className="text-[11px]" style={{ color: PALETTE.muted }}>
+                  Klik produk dari master untuk memilih nama produk, bahan, dan harga dasarnya.
+                </span>
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 pt-0.5">
+                  {masterProductCatalog.map((prod) => {
+                    const selected =
+                      metrics.matchedProduct?.id === prod.id ||
+                      (Boolean(block.productName.trim()) &&
+                        prod.name.trim().toLowerCase() ===
+                          block.productName.trim().toLowerCase());
+                    return (
+                      <button
+                        key={prod.id}
+                        type="button"
+                        onClick={() => handleSelectMasterProduct(block.id, prod)}
+                        className="px-3 py-1.5 rounded-[10px] border text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0 transition"
+                        style={{
+                          backgroundColor: selected
+                            ? PALETTE.navy
+                            : PALETTE.white,
+                          borderColor: selected
+                            ? PALETTE.navy
+                            : PALETTE.navyBorder,
+                          color: selected ? PALETTE.white : PALETTE.ink,
+                        }}
+                      >
+                        {prod.name}
+                      </button>
+                    );
+                  })}
+                </div>
+                {metrics.matchedProduct && (
+                  <span
+                    className="text-[11px] font-semibold"
+                    style={{ color: PALETTE.navy }}
+                  >
+                    Master terpilih: {metrics.matchedProduct.name}
+                    {metrics.matchedProduct.fabric
+                      ? ` • ${metrics.matchedProduct.fabric}`
+                      : ''}
+                    {' • '}
+                    {formatRupiah(
+                      metrics.priceMode === 'GROSIR'
+                        ? (metrics.matchedProduct.wholesalePrice ??
+                            metrics.matchedProduct.retailPrice)
+                        : metrics.matchedProduct.retailPrice
+                    )}
+                    /pc
+                  </span>
+                )}
+              </div>
+
+              {/* PILIH MODEL KAOS DARI MASTER */}
+              <div className="flex flex-col gap-1">
+                <span
+                  className="text-xs font-bold"
+                  style={{ color: PALETTE.muted }}
+                >
+                  Model Kaos (Master)
+                </span>
+                <span className="text-[11px]" style={{ color: PALETTE.muted }}>
+                  Pilih model kaos sesuai master produk atau tipe lengan.
+                </span>
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 pt-0.5">
+                  {masterModels.map((modelName) => {
+                    const active = activeModelLabel === modelName;
+                    return (
+                      <button
+                        key={modelName}
+                        type="button"
+                        onClick={() =>
+                          handleSelectMasterModel(block.id, modelName)
+                        }
+                        className="px-3 py-1.5 rounded-[10px] border text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0 transition"
+                        style={{
+                          backgroundColor: active
+                            ? PALETTE.pink
+                            : PALETTE.white,
+                          borderColor: active
+                            ? PALETTE.pink
+                            : PALETTE.navyBorder,
+                          color: active ? PALETTE.white : PALETTE.ink,
+                        }}
+                      >
+                        {modelName}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="flex flex-col gap-1">
+                  <span
+                    className="text-xs font-bold"
+                    style={{ color: PALETTE.muted }}
+                  >
+                    Warna Kaos
+                  </span>
+                  {colorOptions.length > 0 && (
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                      {colorOptions.map((col) => {
+                        const active =
+                          block.color.trim().toLowerCase() ===
+                          col.trim().toLowerCase();
+                        return (
+                          <button
+                            key={col}
+                            type="button"
+                            onClick={() =>
+                              updateShirtBlock(block.id, (b) => ({
+                                ...b,
+                                color: active ? '' : col,
+                              }))
+                            }
+                            className="px-2.5 py-1 rounded-[9px] border text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0"
+                            style={{
+                              backgroundColor: active
+                                ? PALETTE.navy
+                                : PALETTE.white,
+                              borderColor: active
+                                ? PALETTE.navy
+                                : PALETTE.navyBorder,
+                              color: active ? PALETTE.white : PALETTE.ink,
+                            }}
+                          >
+                            {col}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <input
+                    type="text"
+                    value={block.color}
+                    onChange={(e) =>
+                      updateShirtBlock(block.id, (b) => ({
+                        ...b,
+                        color: e.target.value,
+                      }))
+                    }
+                    placeholder="Ketik atau pilih warna kaos..."
+                    className="w-full px-3.5 py-2 rounded-xl border text-sm outline-none"
+                    style={{
+                      backgroundColor: PALETTE.white,
+                      borderColor: PALETTE.navyBorder,
+                      color: PALETTE.ink,
+                    }}
+                  />
+                </div>
+
+                <label className="flex flex-col gap-1">
+                  <span
+                    className="text-xs font-bold"
+                    style={{ color: PALETTE.muted }}
+                  >
+                    Harga Kaos / Pc (Rp)
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={
+                      block.customShirtPrice
+                        ? String(block.customShirtPrice)
+                        : ''
+                    }
+                    onChange={(e) => {
+                      const num = Number(e.target.value.replace(/[^\d]/g, ''));
+                      updateShirtBlock(block.id, (b) => ({
+                        ...b,
+                        customShirtPrice: num > 0 ? num : undefined,
+                      }));
+                    }}
+                    placeholder="0"
+                    className="w-full px-3.5 py-2 rounded-xl border text-sm outline-none"
+                    style={{
+                      backgroundColor: PALETTE.white,
+                      borderColor: PALETTE.navyBorder,
+                      color: PALETTE.ink,
+                    }}
+                  />
+                  <span className="text-[11px]" style={{ color: PALETTE.muted }}>
+                    Otomatis terisi saat memilih produk master, bisa diubah jika ada penyesuaian.
+                  </span>
+                </label>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <span
+                  className="text-xs font-bold"
+                  style={{ color: PALETTE.muted }}
+                >
+                  Tipe Lengan
+                </span>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {SLEEVE_OPTIONS.map((slv) => {
+                    const active = block.sleeve === slv;
+                    return (
+                      <button
+                        key={slv}
+                        type="button"
+                        onClick={() =>
+                          updateShirtBlock(block.id, (b) => ({
+                            ...b,
+                            sleeve: slv,
+                          }))
+                        }
+                        className="px-3 py-1.5 rounded-[10px] border text-xs font-bold cursor-pointer"
+                        style={{
+                          backgroundColor: active ? PALETTE.navy : PALETTE.white,
+                          borderColor: active
+                            ? PALETTE.navy
+                            : PALETTE.navyBorder,
+                          color: active ? PALETTE.white : PALETTE.ink,
+                        }}
+                      >
+                        {slv}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <span
+                  className="text-xs font-bold"
+                  style={{ color: PALETTE.muted }}
+                >
+                  Ukuran &amp; Jumlah (pcs)
+                </span>
+                <span className="text-[11px]" style={{ color: PALETTE.muted }}>
+                  Kosongkan atau isi jumlah pcs sesuai ukuran yang dipesan (grosir aktif mulai {pricingConfig.wholesaleMinQty} pcs).
+                </span>
+                <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2 pt-0.5">
+                  {ALL_SIZES.map((sz) => {
+                    const qtyVal = Number(block.sizeQuantities?.[sz] ?? 0);
+                    return (
+                      <label
+                        key={sz}
+                        className="rounded-[11px] border p-2 flex flex-col gap-0.5"
+                        style={{
+                          backgroundColor:
+                            qtyVal > 0 ? PALETTE.pinkSoft : PALETTE.white,
+                          borderColor:
+                            qtyVal > 0 ? PALETTE.pink : PALETTE.navyBorder,
+                        }}
+                      >
+                        <span
+                          className="text-[11px] font-extrabold"
+                          style={{
+                            color:
+                              qtyVal > 0 ? PALETTE.pinkDark : PALETTE.navy,
+                          }}
+                        >
+                          {sz}
+                        </span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={qtyVal > 0 ? String(qtyVal) : ''}
+                          onChange={(e) =>
+                            handleSizeQtyChange(block.id, sz, e.target.value)
+                          }
+                          placeholder="0"
+                          className="w-full text-sm font-bold outline-none bg-transparent py-0.5"
+                          style={{ color: PALETTE.ink }}
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* SISI DTF */}
+              <div className="flex flex-col gap-2 mt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className="text-xs font-bold"
+                    style={{ color: PALETTE.muted }}
+                  >
+                    Posisi &amp; Ukuran Sablon DTF ({block.dtfSides.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleAddDtfSide(block.id)}
+                    className="px-2.5 py-1 rounded-[9px] border text-[11px] font-bold cursor-pointer"
+                    style={{
+                      backgroundColor: PALETTE.pinkSoft,
+                      borderColor: PALETTE.pinkBorder,
+                      color: PALETTE.pinkDark,
+                    }}
+                  >
+                    + Sisi DTF
+                  </button>
+                </div>
+
+                {block.dtfSides.map((side, sideIdx) => (
+                  <div
+                    key={side.id}
+                    className="rounded-xl border p-2.5 flex flex-col gap-2"
+                    style={{
+                      backgroundColor: PALETTE.white,
+                      borderColor: PALETTE.navyBorder,
+                    }}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span
+                        className="text-xs font-bold"
+                        style={{ color: PALETTE.ink }}
+                      >
+                        Sisi #{sideIdx + 1}
+                      </span>
+                      {block.dtfSides.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveDtfSide(block.id, side.id)}
+                          className="text-[11px] font-bold cursor-pointer"
+                          style={{ color: PALETTE.rose }}
+                        >
+                          Hapus Sisi
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex flex-col gap-1">
+                      <span
+                        className="text-[11px] font-bold"
+                        style={{ color: PALETTE.muted }}
+                      >
+                        Posisi Sablon
+                      </span>
+                      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                        {positionOptions.map((pos) => {
+                          const active = side.position === pos;
+                          return (
+                            <button
+                              key={pos}
+                              type="button"
+                              onClick={() =>
+                                handleUpdateDtfSide(block.id, side.id, {
+                                  position: active ? '' : pos,
+                                })
+                              }
+                              className="px-2.5 py-1 rounded-[9px] border text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0"
+                              style={{
+                                backgroundColor: active
+                                  ? PALETTE.navy
+                                  : PALETTE.surface,
+                                borderColor: active
+                                  ? PALETTE.navy
+                                  : PALETTE.border,
+                                color: active ? PALETTE.white : PALETTE.ink,
+                              }}
+                            >
+                              {pos}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-1">
+                      <span
+                        className="text-[11px] font-bold"
+                        style={{ color: PALETTE.muted }}
+                      >
+                        Ukuran &amp; Tarif DTF (Master)
+                      </span>
+                      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                        {masterDtfList.map((dtfItem, dtfIdx) => {
+                          const active =
+                            (side.dtfCode &&
+                              side.dtfCode === dtfItem.code &&
+                              Boolean(side.printSizeLabel)) ||
+                            (Boolean(side.printSizeLabel) &&
+                              side.printSizeLabel.trim().toLowerCase() ===
+                                dtfItem.label.trim().toLowerCase());
+                          const nextPrice =
+                            metrics.priceMode === 'GROSIR'
+                              ? (dtfItem.wholesalePrice ??
+                                dtfItem.retailPrice ??
+                                0)
+                              : (dtfItem.retailPrice ?? 0);
+
+                          return (
+                            <button
+                              key={`${dtfItem.code}-${dtfItem.label}-${dtfIdx}`}
+                              type="button"
+                              onClick={() => {
+                                if (active) {
+                                  handleUpdateDtfSide(block.id, side.id, {
+                                    dtfCode: 'CUSTOM',
+                                    printSizeLabel: '',
+                                    unitPrice: 0,
+                                    customPrice: undefined,
+                                  });
+                                  return;
+                                }
+                                handleUpdateDtfSide(block.id, side.id, {
+                                  dtfCode: toDtfSizeCode(
+                                    dtfItem.code,
+                                    'CUSTOM'
+                                  ),
+                                  printSizeLabel: dtfItem.label || dtfItem.code,
+                                  unitPrice: nextPrice,
+                                  customPrice:
+                                    nextPrice > 0 ? nextPrice : undefined,
+                                });
+                              }}
+                              className="px-2.5 py-1 rounded-[9px] border text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0"
+                              style={{
+                                backgroundColor: active
+                                  ? PALETTE.pinkSoft
+                                  : PALETTE.surface,
+                                borderColor: active
+                                  ? PALETTE.pink
+                                  : PALETTE.border,
+                                color: active ? PALETTE.pinkDark : PALETTE.ink,
+                              }}
+                            >
+                              {dtfItem.label || dtfItem.code}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <label className="flex flex-col gap-1">
+                        <span
+                          className="text-xs font-bold"
+                          style={{ color: PALETTE.muted }}
+                        >
+                          Harga DTF / Pc (Rp)
+                        </span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={
+                            side.customPrice && side.customPrice > 0
+                              ? String(side.customPrice)
+                              : ''
+                          }
+                          onChange={(e) => {
+                            const num = Number(
+                              e.target.value.replace(/[^\d]/g, '')
+                            );
+                            handleUpdateDtfSide(block.id, side.id, {
+                              customPrice: num > 0 ? num : undefined,
+                              unitPrice: num > 0 ? num : 0,
+                            });
+                          }}
+                          placeholder="0"
+                          className="w-full px-3 py-2 rounded-xl border text-xs outline-none"
+                          style={{
+                            backgroundColor: PALETTE.surface,
+                            borderColor: PALETTE.border,
+                            color: PALETTE.ink,
+                          }}
+                        />
+                      </label>
+
+                      <label className="flex flex-col gap-1">
+                        <span
+                          className="text-xs font-bold"
+                          style={{ color: PALETTE.muted }}
+                        >
+                          Catatan Sisi Sablon
+                        </span>
+                        <input
+                          type="text"
+                          value={side.sideNotes ?? ''}
+                          onChange={(e) =>
+                            handleUpdateDtfSide(block.id, side.id, {
+                              sideNotes: e.target.value,
+                            })
+                          }
+                          placeholder="Ukuran cm / warna tinta / detail"
+                          className="w-full px-3 py-2 rounded-xl border text-xs outline-none"
+                          style={{
+                            backgroundColor: PALETTE.surface,
+                            borderColor: PALETTE.border,
+                            color: PALETTE.ink,
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div
+                className="flex items-center justify-between rounded-[11px] p-2.5 border"
+                style={{
+                  backgroundColor: PALETTE.white,
+                  borderColor: PALETTE.navyBorder,
+                }}
+              >
+                <span className="text-xs" style={{ color: PALETTE.muted }}>
+                  @{formatRupiah(metrics.unitPricePerPc)}/pc
+                </span>
                 <span
                   className="text-[13px] font-extrabold"
                   style={{ color: PALETTE.navy }}
                 >
-                  Blok #{idx + 1}
-                </span>
-                <span
-                  className="text-[10px] font-extrabold px-2 py-0.5 rounded-full border"
-                  style={{
-                    backgroundColor:
-                      metrics.priceMode === 'GROSIR'
-                        ? PALETTE.pinkSoft
-                        : PALETTE.white,
-                    borderColor:
-                      metrics.priceMode === 'GROSIR'
-                        ? PALETTE.pinkBorder
-                        : PALETTE.navyBorder,
-                    color:
-                      metrics.priceMode === 'GROSIR'
-                        ? PALETTE.pinkDark
-                        : PALETTE.navy,
-                  }}
-                >
-                  {metrics.priceMode} • {metrics.totalQty} pcs
+                  Subtotal Blok: {formatRupiah(metrics.subtotal)}
                 </span>
               </div>
-
-              {shirtBlocks.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => handleRemoveShirtBlock(block.id)}
-                  className="px-2.5 py-1 rounded-[9px] text-[11px] font-bold cursor-pointer"
-                  style={{
-                    backgroundColor: PALETTE.roseSoft,
-                    color: PALETTE.rose,
-                  }}
-                >
-                  Hapus
-                </button>
-              )}
             </div>
-
-            <label className="flex flex-col gap-1">
-              <span
-                className="text-xs font-bold"
-                style={{ color: PALETTE.muted }}
-              >
-                Nama Produk / Model Kaos
-              </span>
-              <input
-                type="text"
-                value={block.productName}
-                onChange={(e) =>
-                  updateShirtBlock(block.id, (b) => ({
-                    ...b,
-                    productName: e.target.value,
-                  }))
-                }
-                placeholder="Contoh: Kaos Oversize / Reglan"
-                className="w-full px-3.5 py-2 rounded-xl border text-sm outline-none"
-                style={{
-                  backgroundColor: PALETTE.white,
-                  borderColor: PALETTE.navyBorder,
-                  color: PALETTE.ink,
-                }}
-              />
-            </label>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <label className="flex flex-col gap-1">
-                <span
-                  className="text-xs font-bold"
-                  style={{ color: PALETTE.muted }}
-                >
-                  Warna
-                </span>
-                <input
-                  type="text"
-                  value={block.color}
-                  onChange={(e) =>
-                    updateShirtBlock(block.id, (b) => ({
-                      ...b,
-                      color: e.target.value,
-                    }))
-                  }
-                  placeholder="Hitam, Putih, Navy..."
-                  className="w-full px-3.5 py-2 rounded-xl border text-sm outline-none"
-                  style={{
-                    backgroundColor: PALETTE.white,
-                    borderColor: PALETTE.navyBorder,
-                    color: PALETTE.ink,
-                  }}
-                />
-              </label>
-
-              <label className="flex flex-col gap-1">
-                <span
-                  className="text-xs font-bold"
-                  style={{ color: PALETTE.muted }}
-                >
-                  Harga Kaos/Pc (Opsional)
-                </span>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={block.customShirtPrice ? String(block.customShirtPrice) : ''}
-                  onChange={(e) => {
-                    const num = Number(e.target.value.replace(/[^\d]/g, ''));
-                    updateShirtBlock(block.id, (b) => ({
-                      ...b,
-                      customShirtPrice: num > 0 ? num : undefined,
-                    }));
-                  }}
-                  placeholder="Otomatis katalog"
-                  className="w-full px-3.5 py-2 rounded-xl border text-sm outline-none"
-                  style={{
-                    backgroundColor: PALETTE.white,
-                    borderColor: PALETTE.navyBorder,
-                    color: PALETTE.ink,
-                  }}
-                />
-              </label>
-            </div>
-
-            <div className="flex flex-col gap-1">
-              <span
-                className="text-xs font-bold"
-                style={{ color: PALETTE.muted }}
-              >
-                Tipe Lengan
-              </span>
-              <div className="flex items-center gap-2 flex-wrap">
-                {SLEEVE_OPTIONS.map((slv) => {
-                  const active = block.sleeve === slv;
-                  return (
-                    <button
-                      key={slv}
-                      type="button"
-                      onClick={() =>
-                        updateShirtBlock(block.id, (b) => ({
-                          ...b,
-                          sleeve: slv,
-                        }))
-                      }
-                      className="px-3 py-1.5 rounded-[10px] border text-xs font-bold cursor-pointer"
-                      style={{
-                        backgroundColor: active ? PALETTE.navy : PALETTE.white,
-                        borderColor: active
-                          ? PALETTE.navy
-                          : PALETTE.navyBorder,
-                        color: active ? PALETTE.white : PALETTE.ink,
-                      }}
-                    >
-                      {slv}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-1">
-              <span
-                className="text-xs font-bold"
-                style={{ color: PALETTE.muted }}
-              >
-                Ukuran &amp; Jumlah (pcs)
-              </span>
-              <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2">
-                {ALL_SIZES.map((sz) => {
-                  const qtyVal = Number(block.sizeQuantities?.[sz] ?? 0);
-                  return (
-                    <label
-                      key={sz}
-                      className="rounded-[11px] border p-2 flex flex-col gap-0.5"
-                      style={{
-                        backgroundColor:
-                          qtyVal > 0 ? PALETTE.pinkSoft : PALETTE.white,
-                        borderColor:
-                          qtyVal > 0 ? PALETTE.pink : PALETTE.navyBorder,
-                      }}
-                    >
-                      <span
-                        className="text-[11px] font-extrabold"
-                        style={{
-                          color: qtyVal > 0 ? PALETTE.pinkDark : PALETTE.navy,
-                        }}
-                      >
-                        {sz}
-                      </span>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        value={qtyVal > 0 ? String(qtyVal) : ''}
-                        onChange={(e) =>
-                          handleSizeQtyChange(block.id, sz, e.target.value)
-                        }
-                        placeholder="0"
-                        className="w-full text-sm font-bold outline-none bg-transparent py-0.5"
-                        style={{ color: PALETTE.ink }}
-                      />
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* SISI DTF */}
-            <div className="flex flex-col gap-2 mt-1">
-              <div className="flex items-center justify-between gap-2">
-                <span
-                  className="text-xs font-bold"
-                  style={{ color: PALETTE.muted }}
-                >
-                  Posisi &amp; Ukuran Sablon DTF ({block.dtfSides.length})
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleAddDtfSide(block.id)}
-                  className="px-2.5 py-1 rounded-[9px] border text-[11px] font-bold cursor-pointer"
-                  style={{
-                    backgroundColor: PALETTE.pinkSoft,
-                    borderColor: PALETTE.pinkBorder,
-                    color: PALETTE.pinkDark,
-                  }}
-                >
-                  + Sisi DTF
-                </button>
-              </div>
-
-              {block.dtfSides.map((side, sideIdx) => (
-                <div
-                  key={side.id}
-                  className="rounded-xl border p-2.5 flex flex-col gap-2"
-                  style={{
-                    backgroundColor: PALETTE.white,
-                    borderColor: PALETTE.navyBorder,
-                  }}
-                >
-                  <div className="flex items-center justify-between">
-                    <span
-                      className="text-xs font-bold"
-                      style={{ color: PALETTE.ink }}
-                    >
-                      Sisi #{sideIdx + 1}
-                    </span>
-                    {block.dtfSides.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveDtfSide(block.id, side.id)}
-                        className="text-[11px] font-bold cursor-pointer"
-                        style={{ color: PALETTE.rose }}
-                      >
-                        Hapus Sisi
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                    {positionOptions.map((pos) => {
-                      const active = side.position === pos;
-                      return (
-                        <button
-                          key={pos}
-                          type="button"
-                          onClick={() =>
-                            handleUpdateDtfSide(block.id, side.id, {
-                              position: pos,
-                            })
-                          }
-                          className="px-2.5 py-1 rounded-[9px] border text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0"
-                          style={{
-                            backgroundColor: active
-                              ? PALETTE.navy
-                              : PALETTE.surface,
-                            borderColor: active
-                              ? PALETTE.navy
-                              : PALETTE.border,
-                            color: active ? PALETTE.white : PALETTE.ink,
-                          }}
-                        >
-                          {pos}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                    {QUICK_PRINT_SIZES.map((code) => {
-                      const active = side.dtfCode === code;
-                      const matched = dtfPrices.find((d) => d.code === code);
-                      return (
-                        <button
-                          key={code}
-                          type="button"
-                          onClick={() => {
-                            const nextPrice =
-                              metrics.priceMode === 'GROSIR'
-                                ? matched?.wholesalePrice ??
-                                  matched?.retailPrice ??
-                                  side.customPrice ??
-                                  20000
-                                : matched?.retailPrice ??
-                                  side.customPrice ??
-                                  25000;
-                            handleUpdateDtfSide(block.id, side.id, {
-                              dtfCode: code,
-                              printSizeLabel: matched?.label || code,
-                              unitPrice: nextPrice,
-                              customPrice: nextPrice,
-                            });
-                          }}
-                          className="px-2.5 py-1 rounded-[9px] border text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0"
-                          style={{
-                            backgroundColor: active
-                              ? PALETTE.pinkSoft
-                              : PALETTE.surface,
-                            borderColor: active
-                              ? PALETTE.pink
-                              : PALETTE.border,
-                            color: active ? PALETTE.pinkDark : PALETTE.ink,
-                          }}
-                        >
-                          {code}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="flex flex-col gap-1">
-                      <span
-                        className="text-xs font-bold"
-                        style={{ color: PALETTE.muted }}
-                      >
-                        Harga DTF/Pc
-                      </span>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        value={
-                          side.customPrice !== undefined
-                            ? String(side.customPrice)
-                            : ''
-                        }
-                        onChange={(e) => {
-                          const num = Number(
-                            e.target.value.replace(/[^\d]/g, '')
-                          );
-                          handleUpdateDtfSide(block.id, side.id, {
-                            customPrice: num,
-                            unitPrice: num,
-                          });
-                        }}
-                        placeholder="25000"
-                        className="w-full px-3 py-2 rounded-xl border text-xs outline-none"
-                        style={{
-                          backgroundColor: PALETTE.surface,
-                          borderColor: PALETTE.border,
-                          color: PALETTE.ink,
-                        }}
-                      />
-                    </label>
-
-                    <label className="flex flex-col gap-1">
-                      <span
-                        className="text-xs font-bold"
-                        style={{ color: PALETTE.muted }}
-                      >
-                        Catatan Sisi
-                      </span>
-                      <input
-                        type="text"
-                        value={side.sideNotes ?? ''}
-                        onChange={(e) =>
-                          handleUpdateDtfSide(block.id, side.id, {
-                            sideNotes: e.target.value,
-                          })
-                        }
-                        placeholder="Ukuran cm / warna tinta"
-                        className="w-full px-3 py-2 rounded-xl border text-xs outline-none"
-                        style={{
-                          backgroundColor: PALETTE.surface,
-                          borderColor: PALETTE.border,
-                          color: PALETTE.ink,
-                        }}
-                      />
-                    </label>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div
-              className="flex items-center justify-between rounded-[11px] p-2.5 border"
-              style={{
-                backgroundColor: PALETTE.white,
-                borderColor: PALETTE.navyBorder,
-              }}
-            >
-              <span className="text-xs" style={{ color: PALETTE.muted }}>
-                @{formatRupiah(metrics.unitPricePerPc)}/pc
-              </span>
-              <span
-                className="text-[13px] font-extrabold"
-                style={{ color: PALETTE.navy }}
-              >
-                Subtotal Blok: {formatRupiah(metrics.subtotal)}
-              </span>
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       {/* 3. MOCKUP DESAIN — PINK */}
@@ -1717,6 +1967,10 @@ export default function OrderScreen({
             Mockup Desain
           </span>
         </div>
+
+        <p className="text-[11px]" style={{ color: PALETTE.muted }}>
+          Upload file gambar mockup dari perangkat atau tempel tautan gambar/drive.
+        </p>
 
         <div className="flex items-center gap-2">
           <button
@@ -1746,18 +2000,23 @@ export default function OrderScreen({
           </button>
         </div>
 
-        <input
-          type="text"
-          value={manualMockupUri}
-          onChange={(e) => setManualMockupUri(e.target.value)}
-          placeholder="Tempel link drive / path gambar mockup..."
-          className="w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none"
-          style={{
-            backgroundColor: PALETTE.pinkSoft,
-            borderColor: PALETTE.pinkBorder,
-            color: PALETTE.ink,
-          }}
-        />
+        <label className="flex flex-col gap-1">
+          <span className="text-xs font-bold" style={{ color: PALETTE.muted }}>
+            Link / Path Gambar Mockup
+          </span>
+          <input
+            type="text"
+            value={manualMockupUri}
+            onChange={(e) => setManualMockupUri(e.target.value)}
+            placeholder="Tempel link drive / path gambar mockup..."
+            className="w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none"
+            style={{
+              backgroundColor: PALETTE.pinkSoft,
+              borderColor: PALETTE.pinkBorder,
+              color: PALETTE.ink,
+            }}
+          />
+        </label>
 
         {mockup?.uri && (
           <div
@@ -1824,72 +2083,70 @@ export default function OrderScreen({
           </span>
         </div>
 
-        <span
-          className="text-xs font-bold"
-          style={{ color: PALETTE.muted }}
-        >
-          Metode Bayar
-        </span>
-        <div className="flex items-center gap-2 flex-wrap">
-          {(['TRANSFER', 'CASH', 'QRIS'] as PaymentMethod[]).map((m) => {
-            const active = paymentMethod === m;
-            return (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setPaymentMethod(m)}
-                className="px-3.5 py-1.5 rounded-[11px] border text-xs font-bold cursor-pointer"
-                style={{
-                  backgroundColor: active ? PALETTE.navy : PALETTE.navySoft,
-                  borderColor: active ? PALETTE.navy : PALETTE.navyBorder,
-                  color: active ? PALETTE.white : PALETTE.navy,
-                }}
-              >
-                {m}
-              </button>
-            );
-          })}
+        <div className="flex flex-col gap-1">
+          <span className="text-xs font-bold" style={{ color: PALETTE.muted }}>
+            Metode Bayar
+          </span>
+          <div className="flex items-center gap-2 flex-wrap">
+            {(['TRANSFER', 'CASH', 'QRIS'] as PaymentMethod[]).map((m) => {
+              const active = paymentMethod === m;
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setPaymentMethod(m)}
+                  className="px-3.5 py-1.5 rounded-[11px] border text-xs font-bold cursor-pointer"
+                  style={{
+                    backgroundColor: active ? PALETTE.navy : PALETTE.navySoft,
+                    borderColor: active ? PALETTE.navy : PALETTE.navyBorder,
+                    color: active ? PALETTE.white : PALETTE.navy,
+                  }}
+                >
+                  {m}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        <span
-          className="text-xs font-bold"
-          style={{ color: PALETTE.muted }}
-        >
-          Skema Pembayaran
-        </span>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          {(
-            [
-              { key: 'DP_65', label: `DP 65% (${formatRupiah(dp65Amount)})` },
-              { key: 'FULL_100', label: 'LUNAS 100%' },
-              { key: 'MANUAL', label: 'MANUAL' },
-            ] as const
-          ).map((item) => {
-            const active = paymentPreset === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => setPaymentPreset(item.key)}
-                className="py-[7px] px-2.5 rounded-[11px] border text-[11px] font-bold text-center truncate cursor-pointer"
-                style={{
-                  backgroundColor: active ? PALETTE.pink : PALETTE.pinkSoft,
-                  borderColor: active ? PALETTE.pink : PALETTE.pinkBorder,
-                  color: active ? PALETTE.white : PALETTE.pinkDark,
-                }}
-              >
-                {item.label}
-              </button>
-            );
-          })}
+        <div className="flex flex-col gap-1">
+          <span className="text-xs font-bold" style={{ color: PALETTE.muted }}>
+            Skema Pembayaran
+          </span>
+          <span className="text-[11px]" style={{ color: PALETTE.muted }}>
+            Klik opsi skema jika ingin mengisi otomatis nominal bayar, atau isi manual di kolom nominal.
+          </span>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
+            {(
+              [
+                { key: 'DP_65', label: `DP 65% (${formatRupiah(dp65Amount)})` },
+                { key: 'FULL_100', label: 'LUNAS 100%' },
+                { key: 'MANUAL', label: 'MANUAL' },
+              ] as const
+            ).map((item) => {
+              const active = paymentPreset === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => handleSelectPaymentPreset(item.key)}
+                  className="py-[7px] px-2.5 rounded-[11px] border text-[11px] font-bold text-center truncate cursor-pointer"
+                  style={{
+                    backgroundColor: active ? PALETTE.pink : PALETTE.pinkSoft,
+                    borderColor: active ? PALETTE.pink : PALETTE.pinkBorder,
+                    color: active ? PALETTE.white : PALETTE.pinkDark,
+                  }}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <label className="flex flex-col gap-1">
-            <span
-              className="text-xs font-bold"
-              style={{ color: PALETTE.muted }}
-            >
+            <span className="text-xs font-bold" style={{ color: PALETTE.muted }}>
               Nominal Dibayar (Rp)
             </span>
             <input
@@ -1903,47 +2160,47 @@ export default function OrderScreen({
               placeholder="0"
               className="w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none"
               style={{
-                backgroundColor: PALETTE.navySoft,
-                borderColor: PALETTE.navyBorder,
+                backgroundColor: PALETTE.pinkSoft,
+                borderColor: PALETTE.pinkBorder,
                 color: PALETTE.ink,
               }}
             />
+            <span className="text-[11px]" style={{ color: PALETTE.muted }}>
+              Sisa tagihan: {formatRupiah(remainingBalance)}
+            </span>
           </label>
 
           <div className="flex flex-col gap-1">
-            <span
-              className="text-xs font-bold"
-              style={{ color: PALETTE.muted }}
-            >
-              Deadline Selesai
+            <span className="text-xs font-bold" style={{ color: PALETTE.muted }}>
+              Target Selesai (Deadline)
             </span>
             <button
               type="button"
               onClick={() => setCalendarVisible(true)}
-              className="w-full px-3.5 py-2.5 rounded-xl border text-left text-sm font-bold cursor-pointer"
+              className="w-full px-3.5 py-2.5 rounded-xl border text-sm font-bold text-left outline-none cursor-pointer"
               style={{
-                backgroundColor: PALETTE.pinkSoft,
-                borderColor: PALETTE.pinkBorder,
-                color: PALETTE.pinkDark,
+                backgroundColor: PALETTE.white,
+                borderColor: PALETTE.navyBorder,
+                color: PALETTE.ink,
               }}
             >
-              📅 {deadlineDate}
+              {deadlineDate}
             </button>
+            <span className="text-[11px]" style={{ color: PALETTE.muted }}>
+              Klik untuk memilih tanggal target selesai.
+            </span>
           </div>
         </div>
 
         <label className="flex flex-col gap-1">
-          <span
-            className="text-xs font-bold"
-            style={{ color: PALETTE.muted }}
-          >
+          <span className="text-xs font-bold" style={{ color: PALETTE.muted }}>
             Catatan Pembayaran
           </span>
           <input
             type="text"
             value={paymentNotes}
             onChange={(e) => setPaymentNotes(e.target.value)}
-            placeholder="Contoh: Transfer BCA a/n ..."
+            placeholder="Contoh: Transfer BCA a/n admin, bukti sudah dicek..."
             className="w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none"
             style={{
               backgroundColor: PALETTE.white,
@@ -1953,52 +2210,15 @@ export default function OrderScreen({
           />
         </label>
 
-        <div
-          className="rounded-[14px] p-3 border flex flex-col gap-1.5"
-          style={{
-            backgroundColor: PALETTE.navySoft,
-            borderColor: PALETTE.navyBorder,
-          }}
-        >
-          <div className="flex items-center justify-between text-xs">
-            <span style={{ color: PALETTE.muted }}>Total Tagihan</span>
-            <span className="font-extrabold" style={{ color: PALETTE.ink }}>
-              {formatRupiah(grandTotalBill)}
-            </span>
-          </div>
-          <div className="flex items-center justify-between text-xs">
-            <span style={{ color: PALETTE.muted }}>Sudah Dibayar</span>
-            <span className="font-extrabold" style={{ color: PALETTE.navy }}>
-              {formatRupiah(parsedPaidAmount)}
-            </span>
-          </div>
-          <div
-            className="flex items-center justify-between pt-1.5 border-t text-sm"
-            style={{ borderColor: PALETTE.navyBorder }}
-          >
-            <span className="font-bold" style={{ color: PALETTE.ink }}>
-              Sisa Tagihan
-            </span>
-            <span
-              className="font-extrabold"
-              style={{
-                color: remainingBalance > 0 ? PALETTE.pinkDark : PALETTE.navy,
-              }}
-            >
-              {formatRupiah(remainingBalance)}
-            </span>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-12 gap-2.5 mt-1">
+        <div className="flex flex-col sm:flex-row gap-2 pt-1">
           <button
             type="button"
             onClick={() => handleSaveOrder(true)}
-            className="col-span-5 py-3 px-4 rounded-xl border text-xs font-bold cursor-pointer"
+            className="py-3 px-4 rounded-xl border text-xs sm:text-sm font-extrabold cursor-pointer shrink-0"
             style={{
-              backgroundColor: PALETTE.pinkSoft,
-              borderColor: PALETTE.pinkBorder,
-              color: PALETTE.pinkDark,
+              backgroundColor: PALETTE.navySoft,
+              borderColor: PALETTE.navyBorder,
+              color: PALETTE.navy,
             }}
           >
             Simpan Draft
@@ -2007,20 +2227,13 @@ export default function OrderScreen({
           <button
             type="button"
             onClick={() => handleSaveOrder(false)}
-            className="col-span-7 py-3 px-4 rounded-xl text-xs font-extrabold text-white cursor-pointer"
-            style={{ backgroundColor: PALETTE.navy }}
+            className="flex-1 py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold text-white cursor-pointer"
+            style={{ backgroundColor: PALETTE.pink }}
           >
-            {editingOrderId ? 'Update Order' : 'Simpan Order'}
+            {editingOrderId ? 'Simpan Perubahan Order' : 'Simpan Pesanan'}
           </button>
         </div>
       </div>
-
-      <InlineCalendarPicker
-        visible={calendarVisible}
-        valueIso={deadlineDate}
-        onSelectDate={setDeadlineDate}
-        onClose={() => setCalendarVisible(false)}
-      />
     </div>
   );
 }
