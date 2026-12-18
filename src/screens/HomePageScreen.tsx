@@ -814,12 +814,7 @@ export default function HomePageScreen({
     const cleaned = paidAmountInput.replace(/[^\d]/g, '');
     const val = Number(cleaned);
     return Number.isFinite(val) ? Math.max(0, val) : 0;
-  }, [paidAmountInput]);
-
-  const remainingBalance = useMemo(
-    () => Math.max(0, grandTotalBill - parsedPaidAmount),
-    [grandTotalBill, parsedPaidAmount]
-  );
+  }, [paidAmountInput]);``
 
   useEffect(() => {
     if (paymentPreset === 'DP_65') {
@@ -1422,7 +1417,7 @@ export default function HomePageScreen({
             className="hidden"
           />
 
-          {/* HEADER FORM */}
+                  {/* HEADER FORM */}
           <div
             className="rounded-[22px] p-4 border-[1.5px] flex flex-col gap-3"
             style={{
@@ -1457,21 +1452,22 @@ export default function HomePageScreen({
                 </h2>
               </div>
 
-              {editingOrderId && (
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={resetForm}
-                  className="px-3 py-1.5 rounded-[10px] text-xs font-bold cursor-pointer"
+                  className="px-3 py-1.5 rounded-[10px] text-xs font-bold cursor-pointer border"
                   style={{
-                    backgroundColor: PALETTE.navySoft,
-                    color: PALETTE.navy,
+                    backgroundColor: PALETTE.surface,
+                    borderColor: PALETTE.border,
+                    color: PALETTE.ink,
                   }}
                 >
-                  Batal Edit
+                  {editingOrderId ? 'Batal Edit' : 'Reset Form'}
                 </button>
-              )}
+              </div>
             </div>
-
+          </div>
 
           {/* DATA KONSUMEN */}
           <div
@@ -1552,7 +1548,7 @@ export default function HomePageScreen({
                     className="text-xs font-bold"
                     style={{ color: PALETTE.muted }}
                   >
-                    {metrics.totalQty} pcs • {metrics.priceMode}
+                    {metrics.totalQty} pcs
                   </span>
                 </div>
 
@@ -1597,7 +1593,7 @@ export default function HomePageScreen({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="flex flex-col gap-1">
                   <label className="text-[11px] font-bold text-slate-600">
                     Nama Produk
@@ -1611,6 +1607,7 @@ export default function HomePageScreen({
                         productName: e.target.value,
                       }))
                     }
+                    placeholder="Contoh: Kaos Cotton Combed 24s"
                     className="rounded-xl border px-3 py-2 text-sm"
                     style={{ borderColor: PALETTE.border }}
                   />
@@ -1628,26 +1625,7 @@ export default function HomePageScreen({
                         color: e.target.value,
                       }))
                     }
-                    className="rounded-xl border px-3 py-2 text-sm"
-                    style={{ borderColor: PALETTE.border }}
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <label className="text-[11px] font-bold text-slate-600">
-                    Harga Kaos / pcs
-                  </label>
-                  <input
-                    type="number"
-                    value={block.customShirtPrice ?? ''}
-                    onChange={(e) =>
-                      updateShirtBlock(block.id, (blk) => ({
-                        ...blk,
-                        customShirtPrice: e.target.value
-                          ? Number(e.target.value)
-                          : undefined,
-                      }))
-                    }
-                    placeholder="Otomatis katalog"
+                    placeholder="Contoh: Hitam / Putih"
                     className="rounded-xl border px-3 py-2 text-sm"
                     style={{ borderColor: PALETTE.border }}
                   />
@@ -1763,7 +1741,7 @@ export default function HomePageScreen({
                           position: e.target.value,
                         })
                       }
-                      className="sm:col-span-4 rounded-lg border bg-white px-2.5 py-1.5 text-xs font-semibold"
+                      className="sm:col-span-6 rounded-lg border bg-white px-2.5 py-1.5 text-xs font-semibold"
                       style={{ borderColor: PALETTE.border }}
                     >
                       {positionOptions.map((pos) => (
@@ -1781,7 +1759,7 @@ export default function HomePageScreen({
                           printSizeLabel: e.target.value,
                         })
                       }
-                      className="sm:col-span-3 rounded-lg border bg-white px-2.5 py-1.5 text-xs font-semibold"
+                      className="sm:col-span-4 rounded-lg border bg-white px-2.5 py-1.5 text-xs font-semibold"
                       style={{ borderColor: PALETTE.border }}
                     >
                       {DTF_SIZE_CODES.map((code) => (
@@ -1790,24 +1768,6 @@ export default function HomePageScreen({
                         </option>
                       ))}
                     </select>
-
-                    <input
-                      type="number"
-                      value={side.customPrice ?? ''}
-                      onChange={(e) =>
-                        handleUpdateDtfSide(block.id, side.id, {
-                          customPrice: e.target.value
-                            ? Number(e.target.value)
-                            : 0,
-                          unitPrice: e.target.value
-                            ? Number(e.target.value)
-                            : 0,
-                        })
-                      }
-                      placeholder="Harga DTF"
-                      className="sm:col-span-3 rounded-lg border bg-white px-2.5 py-1.5 text-xs font-semibold"
-                      style={{ borderColor: PALETTE.border }}
-                    />
 
                     <div className="sm:col-span-2 flex justify-end">
                       {block.dtfSides.length > 1 && (
@@ -1830,10 +1790,10 @@ export default function HomePageScreen({
 
               <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
                 <span className="text-slate-500 font-semibold">
-                  Subtotal Model #{idx + 1}
+                  Jumlah Model #{idx + 1}
                 </span>
                 <span className="text-sm font-black text-slate-900">
-                  {formatRupiah(metrics.subtotal)}
+                  {metrics.totalQty} pcs
                 </span>
               </div>
             </div>
@@ -1852,7 +1812,7 @@ export default function HomePageScreen({
             + Tambah Model / Warna Kaos Lain
           </button>
 
-          {/* MOCKUP & PEMBAYARAN */}
+          {/* MOCKUP & JADWAL */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div
               className="rounded-[20px] p-4 border flex flex-col gap-3"
@@ -1931,44 +1891,13 @@ export default function HomePageScreen({
               }}
             >
               <div className="text-sm font-extrabold text-slate-900">
-                3. Pembayaran &amp; Deadline
+                3. Metode &amp; Deadline
               </div>
 
-              <div className="flex flex-wrap gap-1.5">
-                {(['DP_65', 'FULL_100', 'MANUAL'] as const).map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setPaymentPreset(preset)}
-                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold border cursor-pointer"
-                    style={{
-                      backgroundColor:
-                        paymentPreset === preset
-                          ? PALETTE.navy
-                          : PALETTE.surface,
-                      borderColor:
-                        paymentPreset === preset
-                          ? PALETTE.navy
-                          : PALETTE.border,
-                      color:
-                        paymentPreset === preset
-                          ? PALETTE.white
-                          : PALETTE.muted,
-                    }}
-                  >
-                    {preset === 'DP_65'
-                      ? 'DP 65%'
-                      : preset === 'FULL_100'
-                        ? 'Lunas 100%'
-                        : 'Manual'}
-                  </button>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div className="flex flex-col gap-1">
                   <label className="text-[11px] font-bold text-slate-600">
-                    Metode
+                    Metode Pembayaran
                   </label>
                   <select
                     value={paymentMethod}
@@ -1994,36 +1923,24 @@ export default function HomePageScreen({
                     className="rounded-xl border px-2.5 py-2 text-xs font-bold text-left cursor-pointer"
                     style={{ borderColor: PALETTE.border }}
                   >
-                    📅 {deadlineDate}
+                    📅 {deadlineDate || '-'}
                   </button>
                 </div>
               </div>
 
               <div className="flex flex-col gap-1">
                 <label className="text-[11px] font-bold text-slate-600">
-                  Nominal Dibayar
+                  Catatan Tambahan
                 </label>
                 <input
                   type="text"
-                  inputMode="numeric"
-                  value={paidAmountInput}
-                  onChange={(e) => {
-                    setPaymentPreset('MANUAL');
-                    setPaidAmountInput(e.target.value);
-                  }}
-                  className="rounded-xl border px-3 py-2 text-sm font-bold"
+                  value={paymentNotes}
+                  onChange={(e) => setPaymentNotes(e.target.value)}
+                  placeholder="Catatan tambahan pesanan..."
+                  className="rounded-xl border px-3 py-2 text-xs"
                   style={{ borderColor: PALETTE.border }}
                 />
               </div>
-
-              <input
-                type="text"
-                value={paymentNotes}
-                onChange={(e) => setPaymentNotes(e.target.value)}
-                placeholder="Catatan pembayaran..."
-                className="rounded-xl border px-3 py-2 text-xs"
-                style={{ borderColor: PALETTE.border }}
-              />
             </div>
           </div>
 
@@ -2038,11 +1955,10 @@ export default function HomePageScreen({
           >
             <div className="flex flex-col gap-0.5">
               <span className="text-[11px] text-slate-300 font-semibold">
-                Total {totalOrderQty} pcs • Sisa Bayar:{' '}
-                {formatRupiah(remainingBalance)}
+                Ringkasan Pesanan
               </span>
               <span className="text-2xl font-black">
-                {formatRupiah(grandTotalBill)}
+                Total {totalOrderQty} pcs
               </span>
             </div>
 
@@ -2064,8 +1980,7 @@ export default function HomePageScreen({
               </button>
             </div>
           </div>
-        </div>
-      </section>
+        </section>
 
       {/* 6. CONTACT PERSON (WA & INSTAGRAM) */}
       <footer
