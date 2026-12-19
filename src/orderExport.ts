@@ -5,6 +5,7 @@ import type {
   OrderRecord,
   ProfitLossBreakdown,
 } from '../types';
+import defaultLogoAsset from './assets/kaoslab.png';
 
 export { exportOrdersToPdf as exportOrdersReportPdf };
 
@@ -14,7 +15,6 @@ export interface OrdersReportSummary {
   cancelledOrders: number;
   totalPcs: number;
   totalSellPrice: number;
-  totalHpp: number;
   totalProfit: number;
   totalPaid: number;
   totalRemaining: number;
@@ -46,7 +46,6 @@ interface OrderPaymentLike {
 interface OrderComputedMetrics {
   totalPcs: number;
   sellPrice: number;
-  hpp: number;
   profit: number;
   marginPercent: number;
   statusLabel: string;
@@ -110,13 +109,17 @@ function escapeHtml(value: unknown): string {
 export async function resolveAssetLogoUri(
   logoUri?: string | null
 ): Promise<string | undefined> {
-  if (!logoUri || typeof logoUri !== 'string') return undefined;
-  const trimmed = logoUri.trim();
-  if (!trimmed || trimmed === 'null' || trimmed === 'undefined') {
-    return undefined;
+  if (typeof logoUri === 'string') {
+    const trimmed = logoUri.trim();
+    if (trimmed && trimmed !== 'null' && trimmed !== 'undefined') {
+      return trimmed;
+    }
   }
-  return trimmed;
+  return typeof defaultLogoAsset === 'string' && defaultLogoAsset.trim()
+    ? defaultLogoAsset
+    : undefined;
 }
+
 
 function extractPaymentSummary(
   ord: OrderRecord,
@@ -208,7 +211,6 @@ function computeOrderMetrics(ord: OrderRecord): OrderComputedMetrics {
   return {
     totalPcs,
     sellPrice,
-    hpp,
     profit,
     marginPercent,
     statusLabel: payment.statusLabel,
@@ -225,7 +227,6 @@ export function summarizeOrdersReport(
   let cancelledOrders = 0;
   let totalPcs = 0;
   let totalSellPrice = 0;
-  let totalHpp = 0;
   let totalProfit = 0;
   let totalPaid = 0;
   let totalRemaining = 0;
@@ -241,7 +242,6 @@ export function summarizeOrdersReport(
     const m = computeOrderMetrics(ord);
     totalPcs += m.totalPcs;
     totalSellPrice += m.sellPrice;
-    totalHpp += m.hpp;
     totalProfit += m.profit;
     totalPaid += m.paidAmount;
     totalRemaining += m.remainingAmount;
@@ -256,7 +256,6 @@ export function summarizeOrdersReport(
     cancelledOrders,
     totalPcs,
     totalSellPrice,
-    totalHpp,
     totalProfit,
     totalPaid,
     totalRemaining,
@@ -284,7 +283,7 @@ export function exportOrdersToCsv(
     'Rincian Item',
     'Total Harga Jual (Rp)',
     ...(includeFinancials
-      ? ['Total HPP (Rp)', 'Estimasi Profit (Rp)', 'Margin (%)']
+      ? ['Estimasi Profit (Rp)', 'Margin (%)']
       : []),
   ];
 
@@ -326,7 +325,7 @@ export function exportOrdersToCsv(
       itemsSummary,
       m.sellPrice,
       ...(includeFinancials
-        ? [m.hpp, m.profit, m.marginPercent.toFixed(1)]
+        ? [m.profit, m.marginPercent.toFixed(1)]
         : []),
     ]
       .map(escapeCsvCell)
@@ -447,6 +446,7 @@ export async function exportSingleOrderCsv(
   }
 }
 
+
 function wrapReportHtml(params: {
   brandName: string;
   titleBadge: string;
@@ -468,11 +468,13 @@ function wrapReportHtml(params: {
     logoUri,
   } = params;
 
-  const logoHtml = logoUri
-    ? `<img src="${escapeHtml(logoUri)}" alt="${escapeHtml(
+    const resolvedSrc = logoUri || '/kaoslab-logo.png'; // atau import aset kamu
+    const logoHtml = resolvedSrc
+    ? `<img src="${escapeHtml(resolvedSrc)}" alt="${escapeHtml(
         brandName
       )} Logo" class="logo-img" />`
     : `<div class="logo-fallback">KL</div>`;
+
 
   return `
     <!DOCTYPE html>
@@ -598,6 +600,21 @@ function wrapReportHtml(params: {
             color: #475569;
             margin-top: 3px;
           }
+          .invoice-box {
+            border: 1px solid #E2E8F0;
+            border-radius: 12px;
+            padding: 14px 16px;
+            background: #F8FAFC;
+            margin-bottom: 16px;
+            display: flex;
+            justify-content: space-between;
+            gap: 16px;
+          }
+          .invoice-summary-table {
+            width: 320px;
+            margin-left: auto;
+            margin-top: 8px;
+          }
           table {
             width: 100%;
             border-collapse: collapse;
@@ -701,10 +718,6 @@ function wrapReportHtml(params: {
             color: #0F1E3A;
             font-size: 11px;
           }
-          .money-sub {
-            font-weight: 600;
-            color: #334155;
-          }
           .money-profit {
             font-weight: 800;
             color: #BE185D;
@@ -763,7 +776,7 @@ function buildOrdersTableRowsHtml(
 ): string {
   if (!Array.isArray(orders) || orders.length === 0) {
     return `<tr><td colspan="${
-      includeFinancials ? 7 : 5
+      includeFinancials ? 6 : 5
     }" class="empty-row">Belum ada data order untuk ditampilkan pada laporan.</td></tr>`;
   }
 
@@ -852,9 +865,6 @@ function buildOrdersTableRowsHtml(
           ${
             includeFinancials
               ? `<td class="num">
-                   <div class="money-sub">${safeRupiah(m.hpp)}</div>
-                 </td>
-                 <td class="num">
                    <div class="money-profit">${safeRupiah(m.profit)}</div>
                    <div class="sub-meta">Margin ${margin}</div>
                  </td>`
@@ -909,12 +919,6 @@ export function buildOrdersReportHtml(params: {
       ${
         includeFinancials
           ? `
-      <div class="kpi-card">
-        <div class="kpi-label">Total HPP</div>
-        <div class="kpi-value">${safeRupiah(summary.totalHpp)}</div>
-        <div class="kpi-sub">Biaya produksi &amp; bahan</div>
-      </div>
-
       <div class="kpi-card accent-pink">
         <div class="kpi-label">Estimasi Profit</div>
         <div class="kpi-value pink-text">${safeRupiah(summary.totalProfit)}</div>
@@ -938,8 +942,7 @@ export function buildOrdersReportHtml(params: {
           <th class="num">Tagihan</th>
           ${
             includeFinancials
-              ? `<th class="num">HPP</th>
-                 <th class="num">Profit</th>`
+              ? `<th class="num">Estimasi Profit</th>`
               : ''
           }
         </tr>
@@ -969,35 +972,264 @@ export function buildOrdersReportHtml(params: {
   });
 }
 
+function extractFulfillmentAddress(
+  fulfillment: OrderRecord['fulfillment'] | undefined
+): string {
+  if (!fulfillment || typeof fulfillment !== 'object') return '';
+  const f = fulfillment as unknown as Record<string, unknown>;
+  const raw =
+    f.address ?? f.shippingAddress ?? f.destinationAddress ?? f.deliveryAddress;
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+export function buildCustomerOrderInvoiceHtml(params: {
+  order: OrderRecord;
+  brandName?: string;
+  logoUri?: string;
+}): string {
+  const { order, brandName = 'KAOSLAB', logoUri } = params;
+  const items = Array.isArray(order.items) ? order.items : [];
+  const metrics = computeOrderMetrics(order);
+  const displayStatus = resolveOrderDisplayStatus(order);
+  const orderDateText =
+    order.orderDate || order.createdAt?.slice(0, 10) || '-';
+  const printedAt = new Date().toLocaleString('id-ID', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
+
+  const fulfillmentType = order.fulfillment?.type ?? 'PICKUP';
+  const fulfillmentAddress = extractFulfillmentAddress(order.fulfillment);
+  const fulfillmentDetail =
+    fulfillmentType === 'DELIVERY'
+      ? `Pengiriman (${escapeHtml(order.fulfillment?.courier || 'Kurir')})${
+          order.fulfillment?.trackingNumber
+            ? ` &middot; Resi: <strong>${escapeHtml(
+                order.fulfillment.trackingNumber
+              )}</strong>`
+            : ''
+        }${
+          fulfillmentAddress
+            ? `<div class="sub-meta">${escapeHtml(fulfillmentAddress)}</div>`
+            : ''
+        }`
+      : 'Ambil Langsung di Studio (PICKUP)';
+
+  const paymentBadgeClass =
+    metrics.statusLabel === 'LUNAS'
+      ? 'pay-lunas'
+      : metrics.statusLabel === 'DP'
+        ? 'pay-dp'
+        : 'pay-unpaid';
+
+  const itemRowsHtml =
+    items.length > 0
+      ? items
+          .map((item, idx) => {
+            const qty = toSafeNumber(item?.qty, 0);
+            const itemSubtotal = toSafeNumber(
+              item?.pricing?.totalSellPrice,
+              qty > 0 && metrics.sellPrice > 0 && metrics.totalPcs > 0
+                ? (metrics.sellPrice / metrics.totalPcs) * qty
+                : 0
+            );
+            const unitPrice = qty > 0 ? itemSubtotal / qty : itemSubtotal;
+            return `
+              <tr>
+                <td>${idx + 1}</td>
+                <td>
+                  <div class="item-name">${escapeHtml(item.productName)}</div>
+                  <div class="sub-meta">Warna: ${escapeHtml(
+                    item.color || '-'
+                  )} &middot; Size: ${escapeHtml(
+                    item.size || '-'
+                  )} &middot; <span class="dtf-tag">DTF ${escapeHtml(
+                    item.dtfLabel || '-'
+                  )}</span></div>
+                </td>
+                <td class="num"><strong>${qty}</strong> pcs</td>
+                <td class="num">${safeRupiah(unitPrice)}</td>
+                <td class="num"><strong>${safeRupiah(itemSubtotal)}</strong></td>
+              </tr>
+            `;
+          })
+          .join('')
+      : `<tr><td colspan="5" class="empty-row">Tidak ada rincian item pada invoice.</td></tr>`;
+
+  const bodyHtml = `
+    <div class="invoice-box">
+      <div>
+        <div class="kpi-label">Ditagihkan Kepada</div>
+        <div class="customer-name" style="font-size: 13px; margin-top: 3px;">${escapeHtml(
+          order.customerName || 'Konsumen'
+        )}</div>
+        <div class="sub-meta">No. HP / WA: ${escapeHtml(
+          order.customerPhone || '-'
+        )}</div>
+        <div class="sub-meta" style="margin-top: 6px;">Pengambilan / Kirim: ${fulfillmentDetail}</div>
+      </div>
+
+      <div style="text-align: right;">
+        <div class="kpi-label">No. Invoice / Order</div>
+        <div class="order-id" style="font-size: 13px; margin-top: 3px;">${escapeHtml(
+          order.id
+        )}</div>
+        <div class="sub-meta">Tanggal Order: ${escapeHtml(orderDateText)}</div>
+        <div style="margin-top: 6px;">
+          <span class="status-badge status-active">${escapeHtml(
+            displayStatus
+          )}</span>
+          <span class="pay-badge ${paymentBadgeClass}" style="margin-left: 4px;">${escapeHtml(
+            metrics.statusLabel
+          )}</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="section-title">Rincian Pesanan</div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 38px;">No</th>
+          <th>Produk &amp; Detail Sablon</th>
+          <th class="num">Qty</th>
+          <th class="num">Harga Satuan</th>
+          <th class="num">Subtotal</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${itemRowsHtml}
+      </tbody>
+    </table>
+
+    <table class="invoice-summary-table">
+      <tbody>
+        <tr>
+          <td>Total Kuantitas</td>
+          <td class="num"><strong>${metrics.totalPcs} pcs</strong></td>
+        </tr>
+        <tr>
+          <td>Total Tagihan</td>
+          <td class="num"><strong class="money-main">${safeRupiah(
+            metrics.sellPrice
+          )}</strong></td>
+        </tr>
+        <tr>
+          <td>Sudah Dibayar</td>
+          <td class="num">${safeRupiah(metrics.paidAmount)}</td>
+        </tr>
+        <tr>
+          <td><strong>Sisa Pembayaran</strong></td>
+          <td class="num"><strong class="money-profit">${safeRupiah(
+            metrics.remainingAmount
+          )}</strong></td>
+        </tr>
+      </tbody>
+    </table>
+  `;
+
+  return wrapReportHtml({
+    brandName,
+    titleBadge: 'INVOICE',
+    subtitle: 'Faktur Tagihan Pesanan Konsumen',
+    metaRightHtml: `
+      <div>Invoice: <strong>${escapeHtml(order.id)}</strong></div>
+      <div>Tanggal Order: <strong>${escapeHtml(orderDateText)}</strong></div>
+      <div>Terbit: <strong>${escapeHtml(printedAt)}</strong></div>
+    `,
+    bodyHtml,
+    footerLeft: `${brandName} &middot; Invoice Resmi Konsumen`,
+    footerRight: `Status Bayar: ${metrics.statusLabel}`,
+    logoUri,
+  });
+}
+
 async function renderHtmlToSavedPdf(params: {
   html: string;
   fileName: string;
   fallbackError: string;
 }): Promise<ExportFileResult> {
-  if (typeof window === 'undefined') {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
     return {
       ok: false,
       reason: 'Ekspor PDF hanya tersedia di browser.',
     };
   }
 
-  const printWindow = window.open('', '_blank', 'noopener,noreferrer');
-  if (!printWindow) {
-    return {
-      ok: false,
-      reason:
-        'Pop-up diblokir browser. Izinkan pop-up untuk mencetak atau menyimpan PDF.',
-    };
+  const printWindow = window.open('', '_blank');
+  if (printWindow) {
+    try {
+      printWindow.opener = null;
+      printWindow.document.open();
+      printWindow.document.write(params.html);
+      printWindow.document.close();
+
+      const triggerPrint = () => {
+        try {
+          printWindow.focus();
+          printWindow.print();
+        } catch {
+          // Abaikan jika gagal memicu print otomatis
+        }
+      };
+
+      if (printWindow.document.readyState === 'complete') {
+        window.setTimeout(triggerPrint, 250);
+      } else {
+        printWindow.addEventListener('load', () => {
+          window.setTimeout(triggerPrint, 200);
+        });
+        window.setTimeout(triggerPrint, 600);
+      }
+
+      return { ok: true, uri: params.fileName };
+    } catch {
+      try {
+        printWindow.close();
+      } catch {
+        // Abaikan
+      }
+    }
   }
 
   try {
-    printWindow.document.open();
-    printWindow.document.write(params.html);
-    printWindow.document.close();
-    printWindow.focus();
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+
+    const frameWin = iframe.contentWindow;
+    const frameDoc = iframe.contentDocument ?? frameWin?.document;
+    if (!frameWin || !frameDoc) {
+      document.body.removeChild(iframe);
+      return {
+        ok: false,
+        reason:
+          'Pop-up diblokir browser. Izinkan pop-up untuk mencetak atau menyimpan PDF.',
+      };
+    }
+
+    frameDoc.open();
+    frameDoc.write(params.html);
+    frameDoc.close();
+
     window.setTimeout(() => {
-      printWindow.print();
-    }, 180);
+      try {
+        frameWin.focus();
+        frameWin.print();
+      } finally {
+        window.setTimeout(() => {
+          if (iframe.parentNode) {
+            iframe.parentNode.removeChild(iframe);
+          }
+        }, 1000);
+      }
+    }, 300);
+
     return { ok: true, uri: params.fileName };
   } catch (err) {
     return {
@@ -1006,6 +1238,7 @@ async function renderHtmlToSavedPdf(params: {
     };
   }
 }
+
 
 export async function exportOrdersToPdf(params: {
   orders: OrderRecord[];
@@ -1050,27 +1283,26 @@ export async function exportSingleOrderPdf(params: {
   try {
     const resolvedLogoUri = await resolveAssetLogoUri(params.logoUri);
     const safeId = sanitizeFilePrefix(params.order.id || 'order');
-    const html = buildOrdersReportHtml({
-      orders: [params.order],
+    const html = buildCustomerOrderInvoiceHtml({
+      order: params.order,
       brandName: params.brandName,
-      generatedBy: params.generatedBy,
-      includeFinancials: params.includeFinancials,
       logoUri: resolvedLogoUri,
     });
 
     return await renderHtmlToSavedPdf({
       html,
-      fileName: `kaoslab-order-${safeId}.pdf`,
-      fallbackError: 'Gagal membuat file PDF order.',
+      fileName: `kaoslab-invoice-${safeId}.pdf`,
+      fallbackError: 'Gagal membuat file PDF invoice order.',
     });
   } catch (err) {
     return {
       ok: false,
       reason:
-        err instanceof Error ? err.message : 'Gagal ekspor PDF single order.',
+        err instanceof Error ? err.message : 'Gagal ekspor PDF invoice order.',
     };
   }
 }
+
 
 function computeFinanceTotals(params: FinanceReportParams) {
   const salesTurnover =

@@ -3,7 +3,6 @@ import type { LanConnectionStatus } from './lanSync';
 import type { KaosLabRole } from './authStaff';
 import kaoslabLogo from './assets/kaoslab.png';
 
-
 const TOPBAR_PALETTE = {
   white: '#FFFFFF',
   navy: '#0F1E3A',
@@ -45,7 +44,6 @@ export default function TopBar({
   operatorName,
   actorRole,
   lanStatus,
-  lastRemoteActor,
   logoSrc,
   onToggleSidebar,
   onLogout,
@@ -73,27 +71,26 @@ export default function TopBar({
             onClick={onToggleSidebar}
             className="w-11 h-11 rounded-full overflow-hidden flex items-center justify-center shrink-0 border-2 cursor-pointer transition hover:opacity-90"
             style={{
-                backgroundColor: TOPBAR_PALETTE.pinkSoft,
-                borderColor: TOPBAR_PALETTE.pink,
+              backgroundColor: TOPBAR_PALETTE.pinkSoft,
+              borderColor: TOPBAR_PALETTE.pink,
             }}
-            >
+          >
             {!logoFailed ? (
-                <img
+              <img
                 src={kaoslabLogo}
                 alt="KAOSLAB"
                 className="w-full h-full object-cover"
                 onError={() => setLogoFailed(true)}
-                />
+              />
             ) : (
-                <span
+              <span
                 className="text-xs font-extrabold"
                 style={{ color: TOPBAR_PALETTE.navy }}
-                >
+              >
                 KL
-                </span>
+              </span>
             )}
-            </button>
-
+          </button>
 
           <div className="min-w-0 flex-1">
             <div
@@ -110,7 +107,6 @@ export default function TopBar({
               <span className="font-bold" style={{ color: statusColor }}>
                 {lanStatus}
               </span>
-              {lastRemoteActor ? ` • ${lastRemoteActor}` : ''}
             </div>
           </div>
         </div>

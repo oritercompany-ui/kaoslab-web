@@ -78,7 +78,6 @@ const HERO_SLIDES: readonly HeroSlideItem[] = [
     imageUrl: heroSlide3,
   },
 ];
-
 const ALL_SIZES: readonly SizeCode[] = [
   'S',
   'M',
@@ -137,11 +136,6 @@ function uid(prefix: string): string {
     .slice(2, 7)}`;
 }
 
-function formatRupiah(amount: number): string {
-  const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
-  return `Rp ${safe.toLocaleString('id-ID')}`;
-}
-
 function toIsoDateOnly(date: Date): string {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, '0');
@@ -157,7 +151,7 @@ function getDefaultDeadlineIso(): string {
 
 function toDtfSizeCode(
   code?: string,
-  fallback: DtfSizeCode = 'CUSTOM'
+  fallback: DtfSizeCode = '' as DtfSizeCode
 ): DtfSizeCode {
   if (code && (DTF_SIZE_CODES as readonly string[]).includes(code)) {
     return code as DtfSizeCode;
@@ -167,7 +161,7 @@ function toDtfSizeCode(
 
 function toSleeveType(
   sleeve?: string,
-  fallback: SleeveType = 'Pendek'
+  fallback: SleeveType = '' as SleeveType
 ): SleeveType {
   if (sleeve === 'Pendek' || sleeve === 'Panjang' || sleeve === 'CUSTOM') {
     return sleeve;
@@ -206,14 +200,6 @@ function formatSizeBreakdown(sizeQuantities?: SizeQuantityForm): string {
   return parts.length > 0 ? parts.join(', ') : '-';
 }
 
-function formatPaymentPresetLabel(
-  preset?: OrderPaymentCard['presetMode']
-): string {
-  if (preset === 'DP_65') return 'DP 65%';
-  if (preset === 'FULL_100') return 'Lunas 100%';
-  return 'Manual';
-}
-
 function buildOrderWhatsAppMessage(params: {
   order: OrderRecord;
   brandName: string;
@@ -239,7 +225,7 @@ function buildOrderWhatsAppMessage(params: {
     `Operator: ${operatorName}`,
     '',
     '*1. DATA KONSUMEN*',
-    `• Nama: ${order.customerName}`,
+    `• Nama: ${order.customerName || '-'}`,
     `• No. WA: ${order.customerPhone || '-'}`,
     `• Catatan: ${order.notes || '-'}`,
     '',
@@ -252,51 +238,40 @@ function buildOrderWhatsAppMessage(params: {
       (acc, sz) => acc + Math.max(0, Math.floor(Number(blk.sizeQuantities?.[sz] ?? 0))),
       0
     );
+    const sleeveLabel = blk.sleeve || '-';
     const sleeveText =
       blk.sleeve === 'CUSTOM' && blk.customSleeveName
         ? `Custom (${blk.customSleeveName})`
-        : blk.sleeve;
+        : sleeveLabel;
 
     lines.push(
-      `Model #${idx + 1}: *${blk.productName}* (${blk.color}, Lengan ${sleeveText}) - *${blkQty} pcs*`
+      `Model #${idx + 1}: *${blk.productName || '-'}* (${blk.color || '-'}, Lengan ${sleeveText}) - *${blkQty} pcs*`
     );
     lines.push(`  Ukuran: ${formatSizeBreakdown(blk.sizeQuantities)}`);
 
     if (Array.isArray(blk.dtfSides) && blk.dtfSides.length > 0) {
       const dtfText = blk.dtfSides
         .map((side, sIdx) => {
-          const price = Number(side.customPrice ?? side.unitPrice ?? 0);
-          return `${sIdx + 1}. ${side.position} [${side.dtfCode}] (${formatRupiah(price)})`;
+          const posLabel = side.position || '-';
+          const codeLabel = side.dtfCode || side.printSizeLabel || '-';
+          return `${sIdx + 1}. ${posLabel} [${codeLabel}]`;
         })
         .join('; ');
       lines.push(`  Sisi DTF: ${dtfText}`);
     }
-
-    if (typeof blk.subtotal === 'number' && blk.subtotal > 0) {
-      lines.push(`  Subtotal Model #${idx + 1}: *${formatRupiah(blk.subtotal)}*`);
-    }
   });
 
-  const totalBill = Number(order.payment?.totalBill ?? order.totalSellPrice ?? 0);
-  const paidAmount = Number(order.payment?.paidAmount ?? order.paidAmount ?? 0);
-  const remaining = Number(
-    order.payment?.remainingBalance ?? order.remainingBalance ?? Math.max(0, totalBill - paidAmount)
-  );
   const deadline = order.payment?.deadlineDate || '-';
   const method = order.payment?.method || '-';
-  const presetLabel = formatPaymentPresetLabel(order.payment?.presetMode);
 
   lines.push(
     '',
-    '*3. MOCKUP & PEMBAYARAN*',
+    '*3. MOCKUP & JADWAL*',
     `• Mockup: ${order.mockup?.name ? order.mockup.name : order.mockup?.uri ? 'Terlampir' : 'Belum diupload'}`,
     `• Total Qty: *${totalQty} pcs*`,
-    `• Total Tagihan: *${formatRupiah(totalBill)}*`,
-    `• Pembayaran: ${method} (${presetLabel})`,
-    `• Sudah Dibayar: *${formatRupiah(paidAmount)}*`,
-    `• Sisa Bayar: *${formatRupiah(remaining)}*`,
+    `• Metode Bayar: ${method}`,
     `• Deadline: *${deadline}*`,
-    `• Catatan Bayar: ${order.payment?.paymentNotes || '-'}`
+    `• Catatan Tambahan: ${order.payment?.paymentNotes || '-'}`
   );
 
   if (instagramHandle) {
@@ -306,55 +281,37 @@ function buildOrderWhatsAppMessage(params: {
   return lines.join('\n');
 }
 
-function createEmptyDtfSide(
-  defaultDtf?: DtfPriceItem,
-  customPositions?: string[]
-): DtfSideItem {
-  const pos =
-    (customPositions && customPositions[0]) ||
-    QUICK_POSITIONS[0] ||
-    'Dada Kiri';
-  const resolvedCode = toDtfSizeCode(defaultDtf?.code, 'A4');
-  const defaultPrice = defaultDtf?.retailPrice ?? 25000;
+function createEmptyDtfSide(): DtfSideItem {
   return {
     id: uid('SIDE'),
-    position: pos,
-    printSizeLabel: defaultDtf?.label || resolvedCode,
-    dtfCode: resolvedCode,
+    position: '',
+    printSizeLabel: '',
+    dtfCode: '' as DtfSizeCode,
     sideNotes: '',
-    unitPrice: defaultPrice,
-    customPrice: defaultPrice,
+    unitPrice: 0,
+    customPrice: 0,
   };
 }
 
-function createShirtBlock(params: {
-  products: Product[];
-  dtfPrices: DtfPriceItem[];
-  customPositions?: string[];
-  seedIndex?: number;
-}): ShirtOrderBlock {
-  const { products, dtfPrices, customPositions, seedIndex = 0 } = params;
-  const activeProd =
-    products.find((p) => p.isActive !== false) ?? products[0] ?? null;
-  const defaultDtf =
-    dtfPrices.find((d) => d.isActive !== false) ?? dtfPrices[0] ?? undefined;
-
-  const initialSizeQty: SizeQuantityForm =
-    seedIndex === 0 ? { M: 1, L: 1 } : { M: 1 };
+function createShirtBlock(): ShirtOrderBlock {
+  const emptySizeQty: SizeQuantityForm = ALL_SIZES.reduce((acc, sz) => {
+    acc[sz] = 0;
+    return acc;
+  }, {} as SizeQuantityForm);
 
   return {
     id: uid('BLK'),
-    productId: activeProd?.id ?? '',
-    productName: activeProd?.name ?? 'Kaos Polos Custom',
-    fabric: activeProd?.fabric ?? '',
-    gramasi: activeProd?.gramasi ?? '',
-    sleeve: toSleeveType(activeProd?.sleeve, 'Pendek'),
-    customSleeveName: activeProd?.customSleeveName ?? '',
-    color: activeProd?.colors?.[0] || 'Hitam',
-    sizeQuantities: initialSizeQty,
-    dtfSides: [createEmptyDtfSide(defaultDtf, customPositions)],
+    productId: '',
+    productName: '',
+    fabric: '',
+    gramasi: '',
+    sleeve: '' as SleeveType,
+    customSleeveName: '',
+    color: '',
+    sizeQuantities: emptySizeQty,
+    dtfSides: [createEmptyDtfSide()],
     blockNotes: '',
-    customShirtPrice: activeProd?.retailPrice ?? undefined,
+    customShirtPrice: undefined,
     subtotal: 0,
   };
 }
@@ -391,7 +348,8 @@ function computeBlockMetrics(params: {
   const matchedProduct = products.find(
     (p) =>
       (block.productId && p.id === block.productId) ||
-      p.name.trim().toLowerCase() === block.productName.trim().toLowerCase()
+      (block.productName &&
+        p.name.trim().toLowerCase() === block.productName.trim().toLowerCase())
   );
 
   const catalogShirtBase =
@@ -441,8 +399,9 @@ function computeBlockMetrics(params: {
     const matchedDtf = dtfPrices.find(
       (d) =>
         (side.dtfCode && d.code === side.dtfCode) ||
-        d.label.trim().toLowerCase() ===
-          side.printSizeLabel.trim().toLowerCase()
+        (side.printSizeLabel &&
+          d.label.trim().toLowerCase() ===
+            side.printSizeLabel.trim().toLowerCase())
     );
     const dtfPrice =
       priceMode === 'GROSIR'
@@ -645,12 +604,7 @@ export default function HomePageScreen({
   const [orderNotes, setOrderNotes] = useState<string>('');
 
   const [shirtBlocks, setShirtBlocks] = useState<ShirtOrderBlock[]>(() => [
-    createShirtBlock({
-      products,
-      dtfPrices,
-      customPositions: pricingConfig.customPrintPositions,
-      seedIndex: 0,
-    }),
+    createShirtBlock(),
   ]);
 
   const [mockup, setMockup] = useState<UploadedAssetProof | null>(null);
@@ -723,14 +677,7 @@ export default function HomePageScreen({
     setCustomerName('');
     setCustomerPhone('');
     setOrderNotes('');
-    setShirtBlocks([
-      createShirtBlock({
-        products,
-        dtfPrices,
-        customPositions: pricingConfig.customPrintPositions,
-        seedIndex: 0,
-      }),
-    ]);
+    setShirtBlocks([createShirtBlock()]);
     setMockup(null);
     setManualMockupUri('');
     setPaymentMethod('TRANSFER');
@@ -738,12 +685,7 @@ export default function HomePageScreen({
     setDeadlineDate(getDefaultDeadlineIso());
     setPaidAmountInput('');
     setPaymentNotes('');
-  }, [
-    products,
-    dtfPrices,
-    pricingConfig.customPrintPositions,
-    onClearEditingOrder,
-  ]);
+  }, [onClearEditingOrder]);
 
   useEffect(() => {
     if (!editingOrder) return;
@@ -814,7 +756,7 @@ export default function HomePageScreen({
     const cleaned = paidAmountInput.replace(/[^\d]/g, '');
     const val = Number(cleaned);
     return Number.isFinite(val) ? Math.max(0, val) : 0;
-  }, [paidAmountInput]);``
+  }, [paidAmountInput]);
 
   useEffect(() => {
     if (paymentPreset === 'DP_65') {
@@ -906,16 +848,8 @@ export default function HomePageScreen({
   }, [flattenedItems, onActiveDraftChange]);
 
   const handleAddShirtBlock = useCallback(() => {
-    setShirtBlocks((prev) => [
-      ...prev,
-      createShirtBlock({
-        products,
-        dtfPrices,
-        customPositions: pricingConfig.customPrintPositions,
-        seedIndex: prev.length,
-      }),
-    ]);
-  }, [products, dtfPrices, pricingConfig.customPrintPositions]);
+    setShirtBlocks((prev) => [...prev, createShirtBlock()]);
+  }, []);
 
   const handleDuplicateShirtBlock = useCallback((blockId: string) => {
     setShirtBlocks((prev) => {
@@ -973,17 +907,12 @@ export default function HomePageScreen({
 
   const handleAddDtfSide = useCallback(
     (blockId: string) => {
-      const defaultDtf =
-        dtfPrices.find((d) => d.isActive !== false) ?? dtfPrices[0];
       updateShirtBlock(blockId, (blk) => ({
         ...blk,
-        dtfSides: [
-          ...blk.dtfSides,
-          createEmptyDtfSide(defaultDtf, pricingConfig.customPrintPositions),
-        ],
+        dtfSides: [...blk.dtfSides, createEmptyDtfSide()],
       }));
     },
-    [dtfPrices, pricingConfig.customPrintPositions, updateShirtBlock]
+    [updateShirtBlock]
   );
 
   const handleRemoveDtfSide = useCallback(
@@ -1204,7 +1133,7 @@ export default function HomePageScreen({
     return Array.from(new Set(merged.filter(Boolean)));
   }, [pricingConfig.customPrintPositions]);
 
-  return (
+     return (
     <div className="w-full min-w-0 min-h-screen bg-white text-slate-900 flex flex-col">
       {/* 1. TOP UTILITY BAR */}
       <div className="w-full border-b border-slate-200 bg-slate-50">
@@ -1216,14 +1145,14 @@ export default function HomePageScreen({
             <button
               type="button"
               onClick={scrollToContact}
-              className="hover:text-slate-900 cursor-pointer"
+              className="hover:text-slate-900 cursor-pointer transition-colors"
             >
               Contact Person
             </button>
             <button
               type="button"
               onClick={onNavigateToList}
-              className="hover:text-slate-900 cursor-pointer"
+              className="hover:text-slate-900 cursor-pointer transition-colors"
             >
               Lacak Pesanan
             </button>
@@ -1233,14 +1162,14 @@ export default function HomePageScreen({
                 <button
                   type="button"
                   onClick={() => onOpenStaffLogin('STAFF')}
-                  className="font-bold text-slate-800 hover:text-pink-600 cursor-pointer"
+                  className="font-bold text-slate-800 hover:text-pink-600 cursor-pointer transition-colors"
                 >
                   Login Staff
                 </button>
                 <button
                   type="button"
                   onClick={() => onOpenStaffLogin('OWNER')}
-                  className="font-bold text-pink-600 hover:text-pink-700 cursor-pointer"
+                  className="font-bold text-pink-600 hover:text-pink-700 cursor-pointer transition-colors"
                 >
                   Login Owner
                 </button>
@@ -1253,34 +1182,47 @@ export default function HomePageScreen({
       {/* 2. MAIN NAVBAR */}
       <header className="sticky top-0 z-30 w-full bg-white/95 backdrop-blur border-b border-slate-200">
         <div className="w-full px-4 sm:px-8 lg:px-12 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-8">
-            <div className="flex items-center gap-2 font-black text-xl tracking-tight text-slate-900">
+          <div className="flex items-center gap-8 min-w-0">
+            <a
+              href="#order-form"
+              className="flex items-center gap-2.5 font-black text-lg sm:text-xl tracking-tight text-slate-900 shrink-0"
+            >
               <img
                 src={brandLogoImg}
                 alt={brandName}
                 className="w-8 h-8 rounded-lg object-contain shrink-0"
               />
               <span>{brandName}</span>
-            </div>
-            <nav className="hidden md:flex items-center gap-5 text-xs font-semibold text-slate-700">
-              <a href="#order-form" className="hover:text-slate-950">
+            </a>
+
+            <nav className="hidden md:flex items-center gap-6 text-xs font-bold text-slate-600">
+              <a
+                href="#order-form"
+                className="hover:text-pink-600 transition-colors"
+              >
                 Form Pemesanan
               </a>
-              <a href="#order-form" className="hover:text-slate-950">
+              <a
+                href="#order-form"
+                className="hover:text-pink-600 transition-colors"
+              >
                 Sablon DTF
               </a>
-              <a href="#contact-person" className="hover:text-slate-950">
+              <a
+                href="#contact-person"
+                className="hover:text-pink-600 transition-colors"
+              >
                 Kontak &amp; IG
               </a>
             </nav>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2 shrink-0">
             {onOpenStaffLogin && (
               <button
                 type="button"
                 onClick={() => onOpenStaffLogin('STAFF')}
-                className="px-3.5 py-2 rounded-full text-xs font-bold border border-slate-300 text-slate-800 hover:bg-slate-50 cursor-pointer"
+                className="px-4 py-2 rounded-full text-xs font-extrabold border border-slate-300 text-slate-800 hover:bg-slate-50 hover:border-slate-400 cursor-pointer transition"
               >
                 Portal Staff
               </button>
@@ -1293,7 +1235,7 @@ export default function HomePageScreen({
       <section
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
-        className="relative w-full overflow-hidden select-none"
+        className="relative w-full overflow-hidden select-none bg-slate-900"
       >
         <div
           className="flex w-full transition-transform duration-500 ease-out"
@@ -1302,7 +1244,7 @@ export default function HomePageScreen({
           {HERO_SLIDES.map((slide, idx) => (
             <div
               key={slide.id}
-              className="relative w-full shrink-0 h-[320px] sm:h-[460px] lg:h-[540px]"
+              className="relative w-full shrink-0 h-[300px] sm:h-[440px] lg:h-[520px] bg-slate-800"
             >
               {slide.imageUrl ? (
                 <img
@@ -1319,7 +1261,7 @@ export default function HomePageScreen({
           type="button"
           onClick={handlePrevSlide}
           aria-label="Slide sebelumnya"
-          className="absolute left-3 sm:left-6 top-1/2 -translate-y-1/2 z-20 w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-black/40 hover:bg-black/60 text-white flex items-center justify-center text-xl font-black cursor-pointer transition"
+          className="absolute left-3 sm:left-6 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-slate-950/45 hover:bg-slate-950/70 text-white flex items-center justify-center text-xl font-black cursor-pointer transition backdrop-blur-[2px]"
         >
           ‹
         </button>
@@ -1328,12 +1270,12 @@ export default function HomePageScreen({
           type="button"
           onClick={handleNextSlide}
           aria-label="Slide berikutnya"
-          className="absolute right-3 sm:right-6 top-1/2 -translate-y-1/2 z-20 w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-black/40 hover:bg-black/60 text-white flex items-center justify-center text-xl font-black cursor-pointer transition"
+          className="absolute right-3 sm:right-6 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-slate-950/45 hover:bg-slate-950/70 text-white flex items-center justify-center text-xl font-black cursor-pointer transition backdrop-blur-[2px]"
         >
           ›
         </button>
 
-        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2">
+        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-950/25 backdrop-blur-[2px]">
           {HERO_SLIDES.map((slide, idx) => {
             const isActive = idx === activeSlideIndex;
             return (
@@ -1342,12 +1284,12 @@ export default function HomePageScreen({
                 type="button"
                 onClick={() => setActiveSlideIndex(idx)}
                 aria-label={`Pindah ke slide ${idx + 1}`}
-                className="h-2.5 rounded-full transition-all cursor-pointer"
+                className="h-2 rounded-full transition-all cursor-pointer"
                 style={{
-                  width: isActive ? '24px' : '10px',
+                  width: isActive ? '22px' : '8px',
                   backgroundColor: isActive
                     ? PALETTE.pink
-                    : 'rgba(255,255,255,0.65)',
+                    : 'rgba(255,255,255,0.75)',
                 }}
               />
             );
@@ -1356,9 +1298,9 @@ export default function HomePageScreen({
       </section>
 
       {/* 4. VALUE PROPOSITIONS */}
-      <section className="w-full px-4 sm:px-8 lg:px-12 py-8 border-b border-slate-100">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <div className="flex items-start gap-3.5">
+      <section className="w-full px-4 sm:px-8 lg:px-12 py-8 border-b border-slate-100 bg-white">
+        <div className="w-full grid grid-cols-1 md:grid-cols-3 gap-6">
+          <div className="flex items-start gap-3.5 p-3 rounded-2xl hover:bg-slate-50/80 transition">
             <div className="w-11 h-11 rounded-2xl bg-pink-50 border border-pink-100 flex items-center justify-center text-xl shrink-0">
               👕
             </div>
@@ -1366,13 +1308,13 @@ export default function HomePageScreen({
               <h3 className="text-sm font-extrabold text-slate-900">
                 Tidak ada pesanan minimum!
               </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Kustomisasi bahkan untuk satu barang saja dengan harga transparan.
+              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                Kustomisasi bahkan untuk satu barang saja.
               </p>
             </div>
           </div>
 
-          <div className="flex items-start gap-3.5">
+          <div className="flex items-start gap-3.5 p-3 rounded-2xl hover:bg-slate-50/80 transition">
             <div className="w-11 h-11 rounded-2xl bg-amber-50 border border-amber-100 flex items-center justify-center text-xl shrink-0">
               ⚡
             </div>
@@ -1380,13 +1322,13 @@ export default function HomePageScreen({
               <h3 className="text-sm font-extrabold text-slate-900">
                 Desain hari ini, cetak hari ini.
               </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
                 Siap produksi cepat dengan kualitas sablon DTF presisi tinggi.
               </p>
             </div>
           </div>
 
-          <div className="flex items-start gap-3.5">
+          <div className="flex items-start gap-3.5 p-3 rounded-2xl hover:bg-slate-50/80 transition">
             <div className="w-11 h-11 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center text-xl shrink-0">
               🚚
             </div>
@@ -1394,8 +1336,8 @@ export default function HomePageScreen({
               <h3 className="text-sm font-extrabold text-slate-900">
                 Dipercaya brand, event &amp; reseller se-Indonesia
               </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Stok terjaga, hitungan jelas, dan pengiriman rapi ke berbagai daerah.
+              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                Stok terjaga, proses jelas, dan pengiriman rapi ke berbagai daerah.
               </p>
             </div>
           </div>
@@ -1406,9 +1348,10 @@ export default function HomePageScreen({
       <section
         id="order-form"
         ref={orderFormRef}
-        className="w-full py-12"
+        className="w-full py-10 sm:py-12"
         style={{ backgroundColor: PALETTE.surface }}
       >
+        <div className="w-full px-4 sm:px-8 lg:px-12 flex flex-col gap-4">
           <input
             ref={mockupFileInputRef}
             type="file"
@@ -1417,19 +1360,19 @@ export default function HomePageScreen({
             className="hidden"
           />
 
-                  {/* HEADER FORM */}
+          {/* HEADER FORM */}
           <div
-            className="rounded-[22px] p-4 border-[1.5px] flex flex-col gap-3"
+            className="rounded-[22px] p-4 sm:p-5 border-[1.5px] flex flex-col gap-3 shadow-xs"
             style={{
               backgroundColor: PALETTE.white,
               borderColor: PALETTE.navyBorder,
             }}
           >
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex flex-col gap-0.5 min-w-0">
-                <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex flex-col gap-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span
-                    className="text-[10px] font-extrabold px-2 py-0.5 rounded-full border"
+                    className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full border tracking-wide"
                     style={{
                       backgroundColor: PALETTE.pinkSoft,
                       borderColor: PALETTE.pinkBorder,
@@ -1438,12 +1381,15 @@ export default function HomePageScreen({
                   >
                     FORM PEMESANAN BAJU
                   </span>
-                  <span className="text-[11px]" style={{ color: PALETTE.muted }}>
+                  <span
+                    className="text-[11px] font-medium"
+                    style={{ color: PALETTE.muted }}
+                  >
                     Operator: {operatorName}
                   </span>
                 </div>
                 <h2
-                  className="text-xl font-extrabold"
+                  className="text-xl font-extrabold tracking-tight"
                   style={{ color: PALETTE.ink }}
                 >
                   {editingOrderId
@@ -1456,7 +1402,7 @@ export default function HomePageScreen({
                 <button
                   type="button"
                   onClick={resetForm}
-                  className="px-3 py-1.5 rounded-[10px] text-xs font-bold cursor-pointer border"
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer border transition hover:bg-slate-100"
                   style={{
                     backgroundColor: PALETTE.surface,
                     borderColor: PALETTE.border,
@@ -1471,7 +1417,7 @@ export default function HomePageScreen({
 
           {/* DATA KONSUMEN */}
           <div
-            className="rounded-[20px] p-4 border flex flex-col gap-3"
+            className="rounded-[20px] p-4 sm:p-5 border flex flex-col gap-3.5 shadow-xs"
             style={{
               backgroundColor: PALETTE.white,
               borderColor: PALETTE.navyBorder,
@@ -1493,7 +1439,7 @@ export default function HomePageScreen({
                   value={customerName}
                   onChange={(e) => setCustomerName(e.target.value)}
                   placeholder="Contoh: Budi Santoso"
-                  className="w-full rounded-xl border px-3 py-2.5 text-sm outline-none focus:border-pink-500"
+                  className="w-full rounded-xl border px-3 py-2.5 text-sm outline-none transition focus:border-pink-500 focus:ring-2 focus:ring-pink-500/15"
                   style={{ borderColor: PALETTE.border }}
                 />
               </div>
@@ -1506,11 +1452,11 @@ export default function HomePageScreen({
                   value={customerPhone}
                   onChange={(e) => setCustomerPhone(e.target.value)}
                   placeholder="0812xxxxxxxx"
-                  className="w-full rounded-xl border px-3 py-2.5 text-sm outline-none focus:border-pink-500"
+                  className="w-full rounded-xl border px-3 py-2.5 text-sm outline-none transition focus:border-pink-500 focus:ring-2 focus:ring-pink-500/15"
                   style={{ borderColor: PALETTE.border }}
                 />
               </div>
-              <div className="flex flex-col gap-1">
+              <div className="flex flex-col gap-1 sm:col-span-2 lg:col-span-1">
                 <label className="text-[11px] font-bold text-slate-600">
                   Catatan Pesanan
                 </label>
@@ -1519,7 +1465,7 @@ export default function HomePageScreen({
                   value={orderNotes}
                   onChange={(e) => setOrderNotes(e.target.value)}
                   placeholder="Catatan umum untuk order ini..."
-                  className="w-full rounded-xl border px-3 py-2.5 text-sm outline-none focus:border-pink-500"
+                  className="w-full rounded-xl border px-3 py-2.5 text-sm outline-none transition focus:border-pink-500 focus:ring-2 focus:ring-pink-500/15"
                   style={{ borderColor: PALETTE.border }}
                 />
               </div>
@@ -1530,7 +1476,7 @@ export default function HomePageScreen({
           {computedBlocks.map(({ block, metrics }, idx) => (
             <div
               key={block.id}
-              className="rounded-[20px] p-4 border flex flex-col gap-3.5"
+              className="rounded-[20px] p-4 sm:p-5 border flex flex-col gap-4 shadow-xs"
               style={{
                 backgroundColor: PALETTE.white,
                 borderColor: PALETTE.navyBorder,
@@ -1552,11 +1498,11 @@ export default function HomePageScreen({
                   </span>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   <button
                     type="button"
                     onClick={handleAddShirtBlock}
-                    className="text-[11px] font-extrabold px-2.5 py-1 rounded-lg cursor-pointer"
+                    className="text-[11px] font-extrabold px-2.5 py-1.5 rounded-lg cursor-pointer transition hover:opacity-90"
                     style={{
                       backgroundColor: PALETTE.navySoft,
                       color: PALETTE.navy,
@@ -1568,7 +1514,7 @@ export default function HomePageScreen({
                   <button
                     type="button"
                     onClick={() => handleDuplicateShirtBlock(block.id)}
-                    className="text-[11px] font-extrabold px-2.5 py-1 rounded-lg cursor-pointer"
+                    className="text-[11px] font-extrabold px-2.5 py-1.5 rounded-lg cursor-pointer transition hover:opacity-90"
                     style={{
                       backgroundColor: PALETTE.pinkSoft,
                       color: PALETTE.pinkDark,
@@ -1581,7 +1527,7 @@ export default function HomePageScreen({
                     <button
                       type="button"
                       onClick={() => handleRemoveShirtBlock(block.id)}
-                      className="text-[11px] font-bold px-2.5 py-1 rounded-lg cursor-pointer"
+                      className="text-[11px] font-bold px-2.5 py-1.5 rounded-lg cursor-pointer transition hover:opacity-90"
                       style={{
                         backgroundColor: PALETTE.roseSoft,
                         color: PALETTE.rose,
@@ -1600,7 +1546,7 @@ export default function HomePageScreen({
                   </label>
                   <input
                     type="text"
-                    value={block.productName}
+                    value={block.productName ?? ''}
                     onChange={(e) =>
                       updateShirtBlock(block.id, (blk) => ({
                         ...blk,
@@ -1608,7 +1554,7 @@ export default function HomePageScreen({
                       }))
                     }
                     placeholder="Contoh: Kaos Cotton Combed 24s"
-                    className="rounded-xl border px-3 py-2 text-sm"
+                    className="rounded-xl border px-3 py-2 text-sm outline-none transition focus:border-pink-500 focus:ring-2 focus:ring-pink-500/15"
                     style={{ borderColor: PALETTE.border }}
                   />
                 </div>
@@ -1618,7 +1564,7 @@ export default function HomePageScreen({
                   </label>
                   <input
                     type="text"
-                    value={block.color}
+                    value={block.color ?? ''}
                     onChange={(e) =>
                       updateShirtBlock(block.id, (blk) => ({
                         ...blk,
@@ -1626,7 +1572,7 @@ export default function HomePageScreen({
                       }))
                     }
                     placeholder="Contoh: Hitam / Putih"
-                    className="rounded-xl border px-3 py-2 text-sm"
+                    className="rounded-xl border px-3 py-2 text-sm outline-none transition focus:border-pink-500 focus:ring-2 focus:ring-pink-500/15"
                     style={{ borderColor: PALETTE.border }}
                   />
                 </div>
@@ -1646,10 +1592,10 @@ export default function HomePageScreen({
                       onClick={() =>
                         updateShirtBlock(block.id, (blk) => ({
                           ...blk,
-                          sleeve: sl,
+                          sleeve: blk.sleeve === sl ? ('' as SleeveType) : sl,
                         }))
                       }
-                      className="px-3 py-1 rounded-lg text-xs font-bold border cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer transition"
                       style={{
                         backgroundColor: active
                           ? PALETTE.pinkSoft
@@ -1672,46 +1618,41 @@ export default function HomePageScreen({
                   Jumlah per Ukuran (pcs)
                 </span>
                 <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 gap-2">
-                  {ALL_SIZES.map((sz) => (
-                    <div
-                      key={sz}
-                      className="rounded-xl border p-2 flex flex-col items-center gap-1"
-                      style={{
-                        borderColor:
-                          (block.sizeQuantities?.[sz] ?? 0) > 0
-                            ? PALETTE.pink
-                            : PALETTE.border,
-                        backgroundColor:
-                          (block.sizeQuantities?.[sz] ?? 0) > 0
-                            ? PALETTE.pinkSoft
-                            : PALETTE.surface,
-                      }}
-                    >
-                      <span className="text-[11px] font-extrabold text-slate-700">
-                        {sz}
-                      </span>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        value={
-                          block.sizeQuantities?.[sz]
-                            ? String(block.sizeQuantities[sz])
-                            : ''
-                        }
-                        onChange={(e) =>
-                          handleSizeQtyChange(block.id, sz, e.target.value)
-                        }
-                        placeholder="0"
-                        className="w-full text-center rounded-lg border bg-white py-1 text-xs font-bold"
-                        style={{ borderColor: PALETTE.border }}
-                      />
-                    </div>
-                  ))}
+                  {ALL_SIZES.map((sz) => {
+                    const qty = block.sizeQuantities?.[sz] ?? 0;
+                    return (
+                      <div
+                        key={sz}
+                        className="rounded-xl border p-2 flex flex-col items-center gap-1 transition"
+                        style={{
+                          borderColor:
+                            qty > 0 ? PALETTE.pink : PALETTE.border,
+                          backgroundColor:
+                            qty > 0 ? PALETTE.pinkSoft : PALETTE.surface,
+                        }}
+                      >
+                        <span className="text-[11px] font-extrabold text-slate-700">
+                          {sz}
+                        </span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={qty > 0 ? String(qty) : ''}
+                          onChange={(e) =>
+                            handleSizeQtyChange(block.id, sz, e.target.value)
+                          }
+                          placeholder="0"
+                          className="w-full text-center rounded-lg border bg-white py-1 text-xs font-bold outline-none focus:border-pink-500"
+                          style={{ borderColor: PALETTE.border }}
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
               {/* SISI SABLON DTF */}
-              <div className="flex flex-col gap-2 pt-2 border-t border-slate-100">
+              <div className="flex flex-col gap-2.5 pt-3 border-t border-slate-100">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-extrabold text-slate-800">
                     Sisi Sablon DTF
@@ -1719,7 +1660,7 @@ export default function HomePageScreen({
                   <button
                     type="button"
                     onClick={() => handleAddDtfSide(block.id)}
-                    className="text-[11px] font-extrabold px-2.5 py-1 rounded-lg cursor-pointer"
+                    className="text-[11px] font-extrabold px-2.5 py-1.5 rounded-lg cursor-pointer transition hover:opacity-90"
                     style={{
                       backgroundColor: PALETTE.navySoft,
                       color: PALETTE.navy,
@@ -1735,15 +1676,16 @@ export default function HomePageScreen({
                     className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 items-center"
                   >
                     <select
-                      value={side.position}
+                      value={side.position ?? ''}
                       onChange={(e) =>
                         handleUpdateDtfSide(block.id, side.id, {
                           position: e.target.value,
                         })
                       }
-                      className="sm:col-span-6 rounded-lg border bg-white px-2.5 py-1.5 text-xs font-semibold"
+                      className="sm:col-span-6 rounded-lg border bg-white px-2.5 py-2 text-xs font-semibold outline-none focus:border-pink-500"
                       style={{ borderColor: PALETTE.border }}
                     >
+                      <option value="">-- Pilih Posisi Sablon --</option>
                       {positionOptions.map((pos) => (
                         <option key={pos} value={pos}>
                           {pos}
@@ -1752,16 +1694,19 @@ export default function HomePageScreen({
                     </select>
 
                     <select
-                      value={side.dtfCode}
+                      value={side.dtfCode ?? ''}
                       onChange={(e) =>
                         handleUpdateDtfSide(block.id, side.id, {
-                          dtfCode: toDtfSizeCode(e.target.value),
+                          dtfCode: e.target.value
+                            ? toDtfSizeCode(e.target.value)
+                            : ('' as DtfSizeCode),
                           printSizeLabel: e.target.value,
                         })
                       }
-                      className="sm:col-span-4 rounded-lg border bg-white px-2.5 py-1.5 text-xs font-semibold"
+                      className="sm:col-span-4 rounded-lg border bg-white px-2.5 py-2 text-xs font-semibold outline-none focus:border-pink-500"
                       style={{ borderColor: PALETTE.border }}
                     >
+                      <option value="">-- Ukuran DTF --</option>
                       {DTF_SIZE_CODES.map((code) => (
                         <option key={code} value={code}>
                           {code}
@@ -1774,7 +1719,7 @@ export default function HomePageScreen({
                         <button
                           type="button"
                           onClick={() => handleRemoveDtfSide(block.id, side.id)}
-                          className="text-[11px] font-bold px-2 py-1 rounded-lg cursor-pointer"
+                          className="text-[11px] font-bold px-2.5 py-1.5 rounded-lg cursor-pointer transition hover:opacity-90"
                           style={{
                             backgroundColor: PALETTE.roseSoft,
                             color: PALETTE.rose,
@@ -1788,7 +1733,7 @@ export default function HomePageScreen({
                 ))}
               </div>
 
-              <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
+              <div className="flex items-center justify-between pt-2.5 border-t border-slate-100 text-xs">
                 <span className="text-slate-500 font-semibold">
                   Jumlah Model #{idx + 1}
                 </span>
@@ -1802,7 +1747,7 @@ export default function HomePageScreen({
           <button
             type="button"
             onClick={handleAddShirtBlock}
-            className="w-full py-3 rounded-2xl border-2 border-dashed text-xs font-extrabold cursor-pointer"
+            className="w-full py-3 rounded-2xl border-2 border-dashed text-xs font-extrabold cursor-pointer transition hover:bg-slate-50"
             style={{
               borderColor: PALETTE.navyBorder,
               color: PALETTE.navy,
@@ -1815,7 +1760,7 @@ export default function HomePageScreen({
           {/* MOCKUP & JADWAL */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div
-              className="rounded-[20px] p-4 border flex flex-col gap-3"
+              className="rounded-[20px] p-4 sm:p-5 border flex flex-col gap-3 shadow-xs"
               style={{
                 backgroundColor: PALETTE.white,
                 borderColor: PALETTE.navyBorder,
@@ -1830,13 +1775,13 @@ export default function HomePageScreen({
                   value={manualMockupUri}
                   onChange={(e) => setManualMockupUri(e.target.value)}
                   placeholder="Paste link gambar atau pilih file..."
-                  className="flex-1 rounded-xl border px-3 py-2 text-xs"
+                  className="flex-1 min-w-0 rounded-xl border px-3 py-2 text-xs outline-none transition focus:border-pink-500 focus:ring-2 focus:ring-pink-500/15"
                   style={{ borderColor: PALETTE.border }}
                 />
                 <button
                   type="button"
                   onClick={handleApplyManualMockup}
-                  className="px-3 py-2 rounded-xl text-xs font-bold cursor-pointer"
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer shrink-0 transition hover:opacity-90"
                   style={{
                     backgroundColor: PALETTE.navySoft,
                     color: PALETTE.navy,
@@ -1848,7 +1793,7 @@ export default function HomePageScreen({
               <button
                 type="button"
                 onClick={handlePickMockup}
-                className="w-full py-2.5 rounded-xl text-xs font-extrabold border cursor-pointer"
+                className="w-full py-2.5 rounded-xl text-xs font-extrabold border cursor-pointer transition hover:opacity-95"
                 style={{
                   borderColor: PALETTE.pinkBorder,
                   backgroundColor: PALETTE.pinkSoft,
@@ -1858,14 +1803,14 @@ export default function HomePageScreen({
                 Pilih Gambar Mockup
               </button>
               {mockup?.uri && (
-                <div className="rounded-xl border border-slate-200 p-2 flex items-center gap-3">
+                <div className="rounded-xl border border-slate-200 p-2.5 flex items-center gap-3 bg-slate-50/60">
                   <img
                     src={mockup.uri}
                     alt={mockup.name}
-                    className="w-12 h-12 rounded-lg object-cover border"
+                    className="w-12 h-12 rounded-lg object-cover border shrink-0"
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="text-xs font-bold truncate">
+                    <div className="text-xs font-bold text-slate-800 truncate">
                       {mockup.name}
                     </div>
                     <button
@@ -1874,7 +1819,7 @@ export default function HomePageScreen({
                         setMockup(null);
                         setManualMockupUri('');
                       }}
-                      className="text-[11px] font-bold text-rose-600 cursor-pointer"
+                      className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer mt-0.5"
                     >
                       Hapus Mockup
                     </button>
@@ -1884,7 +1829,7 @@ export default function HomePageScreen({
             </div>
 
             <div
-              className="rounded-[20px] p-4 border flex flex-col gap-3"
+              className="rounded-[20px] p-4 sm:p-5 border flex flex-col gap-3 shadow-xs"
               style={{
                 backgroundColor: PALETTE.white,
                 borderColor: PALETTE.navyBorder,
@@ -1894,7 +1839,7 @@ export default function HomePageScreen({
                 3. Metode &amp; Deadline
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="flex flex-col gap-1">
                   <label className="text-[11px] font-bold text-slate-600">
                     Metode Pembayaran
@@ -1904,7 +1849,7 @@ export default function HomePageScreen({
                     onChange={(e) =>
                       setPaymentMethod(e.target.value as PaymentMethod)
                     }
-                    className="rounded-xl border px-2.5 py-2 text-xs font-semibold"
+                    className="rounded-xl border bg-white px-2.5 py-2 text-xs font-semibold outline-none transition focus:border-pink-500"
                     style={{ borderColor: PALETTE.border }}
                   >
                     <option value="TRANSFER">Transfer</option>
@@ -1920,7 +1865,7 @@ export default function HomePageScreen({
                   <button
                     type="button"
                     onClick={() => setCalendarVisible(true)}
-                    className="rounded-xl border px-2.5 py-2 text-xs font-bold text-left cursor-pointer"
+                    className="rounded-xl border bg-white px-2.5 py-2 text-xs font-bold text-left cursor-pointer transition hover:bg-slate-50"
                     style={{ borderColor: PALETTE.border }}
                   >
                     📅 {deadlineDate || '-'}
@@ -1937,7 +1882,7 @@ export default function HomePageScreen({
                   value={paymentNotes}
                   onChange={(e) => setPaymentNotes(e.target.value)}
                   placeholder="Catatan tambahan pesanan..."
-                  className="rounded-xl border px-3 py-2 text-xs"
+                  className="rounded-xl border px-3 py-2 text-xs outline-none transition focus:border-pink-500 focus:ring-2 focus:ring-pink-500/15"
                   style={{ borderColor: PALETTE.border }}
                 />
               </div>
@@ -1946,7 +1891,7 @@ export default function HomePageScreen({
 
           {/* RINGKASAN & TOMBOL SIMPAN */}
           <div
-            className="rounded-[22px] p-4 border-[1.5px] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+            className="rounded-[22px] p-4 sm:p-5 border-[1.5px] flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm"
             style={{
               backgroundColor: PALETTE.navy,
               borderColor: PALETTE.navy,
@@ -1957,7 +1902,7 @@ export default function HomePageScreen({
               <span className="text-[11px] text-slate-300 font-semibold">
                 Ringkasan Pesanan
               </span>
-              <span className="text-2xl font-black">
+              <span className="text-2xl font-black tracking-tight">
                 Total {totalOrderQty} pcs
               </span>
             </div>
@@ -1966,21 +1911,22 @@ export default function HomePageScreen({
               <button
                 type="button"
                 onClick={() => handleSaveOrder(true)}
-                className="px-4 py-2.5 rounded-xl text-xs font-extrabold border border-white/30 bg-white/10 hover:bg-white/20 cursor-pointer"
+                className="px-4 py-2.5 rounded-xl text-xs font-extrabold border border-white/30 bg-white/10 hover:bg-white/20 cursor-pointer transition"
               >
                 Simpan Draft
               </button>
               <button
                 type="button"
                 onClick={() => handleSaveOrder(false)}
-                className="px-5 py-2.5 rounded-xl text-xs font-extrabold text-white cursor-pointer"
+                className="px-5 py-2.5 rounded-xl text-xs font-extrabold text-white cursor-pointer transition hover:opacity-95"
                 style={{ backgroundColor: PALETTE.pink }}
               >
                 Simpan &amp; Kirim WA
               </button>
             </div>
           </div>
-        </section>
+        </div>
+      </section>
 
       {/* 6. CONTACT PERSON (WA & INSTAGRAM) */}
       <footer
@@ -1988,7 +1934,7 @@ export default function HomePageScreen({
         ref={contactRef}
         className="w-full px-4 sm:px-8 lg:px-12 py-8 border-t border-slate-200 bg-white"
       >
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="w-full flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <img
               src={brandLogoImg}
@@ -2006,56 +1952,56 @@ export default function HomePageScreen({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-  <a
-    href={`https://wa.me/${cleanWaAdmin}`}
-    target="_blank"
-    rel="noreferrer"
-    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold text-white transition hover:opacity-95"
-    style={{ backgroundColor: PALETTE.navy }}
-  >
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className="w-4 h-4 shrink-0"
-      aria-hidden="true"
-    >
-      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
-    </svg>
-    <span> +{cleanWaAdmin}</span>
-  </a>
+            <a
+              href={`https://wa.me/${cleanWaAdmin}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-extrabold text-white transition hover:opacity-95"
+              style={{ backgroundColor: PALETTE.navy }}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="w-4 h-4 shrink-0"
+                aria-hidden="true"
+              >
+                <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+              </svg>
+              <span>+{cleanWaAdmin}</span>
+            </a>
 
-  <a
-    href={`https://instagram.com/${cleanIgHandle}`}
-    target="_blank"
-    rel="noreferrer"
-    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold border transition hover:opacity-95"
-    style={{
-      backgroundColor: PALETTE.pinkSoft,
-      borderColor: PALETTE.pinkBorder,
-      color: PALETTE.pinkDark,
-    }}
-  >
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className="w-4 h-4 shrink-0"
-      aria-hidden="true"
-    >
-      <rect x="2" y="2" width="20" height="20" rx="5" ry="5" />
-      <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
-      <line x1="17.5" y1="6.5" x2="17.51" y2="6.5" />
-    </svg>
-    <span>{cleanIgHandle}</span>
-  </a>
-</div>
+            <a
+              href={`https://instagram.com/${cleanIgHandle}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-extrabold border transition hover:opacity-95"
+              style={{
+                backgroundColor: PALETTE.pinkSoft,
+                borderColor: PALETTE.pinkBorder,
+                color: PALETTE.pinkDark,
+              }}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="w-4 h-4 shrink-0"
+                aria-hidden="true"
+              >
+                <rect x="2" y="2" width="20" height="20" rx="5" ry="5" />
+                <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
+                <line x1="17.5" y1="6.5" x2="17.51" y2="6.5" />
+              </svg>
+              <span>{cleanIgHandle}</span>
+            </a>
+          </div>
         </div>
       </footer>
 

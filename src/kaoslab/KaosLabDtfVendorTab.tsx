@@ -59,6 +59,13 @@ export default function KaosLabDtfVendorTab({
   supabaseAnonKey,
 }: KaosLabDtfVendorTabProps) {
   const [selectedDtfCode, setSelectedDtfCode] = useState<DtfSizeCode>('A4');
+
+  useEffect(() => {
+    if (dtfPrices.length > 0 && !dtfPrices.some((d) => d.code === selectedDtfCode)) {
+      setSelectedDtfCode(dtfPrices[0].code);
+    }
+  }, [dtfPrices, selectedDtfCode]);
+
   const selectedDtf = useMemo(
     () => dtfPrices.find((d) => d.code === selectedDtfCode) ?? dtfPrices[0],
     [dtfPrices, selectedDtfCode]
@@ -114,6 +121,7 @@ export default function KaosLabDtfVendorTab({
   }, [activeVendor]);
 
   const handlePullFromSupabase = useCallback(async () => {
+    if (isSyncing) return;
     setIsSyncing(true);
     try {
       const { dtfPrices: remoteDtf, vendors: remoteVendors } =
@@ -136,10 +144,16 @@ export default function KaosLabDtfVendorTab({
           'Info: Belum ada data DTF/vendor di Supabase atau key belum diatur.'
         );
       }
+    } catch (err) {
+      window.alert(
+        `Gagal Tarik DB: ${
+          err instanceof Error ? err.message : 'Terjadi kesalahan sinkronisasi.'
+        }`
+      );
     } finally {
       setIsSyncing(false);
     }
-  }, [syncOpts, onChangeDtfPrices, onChangeVendors]);
+  }, [isSyncing, syncOpts, onChangeDtfPrices, onChangeVendors]);
 
   const layoutComparison = useMemo(() => {
     const w = Math.max(1, parseNum(layoutWidthCm, 30));
@@ -312,6 +326,15 @@ export default function KaosLabDtfVendorTab({
           borderColor: PND_ADMIN.border,
         }}
       >
+        <div className="flex flex-col gap-0.5">
+          <span className="text-xs font-bold" style={{ color: PND_ADMIN.navy }}>
+            1. Tarif Ukuran DTF
+          </span>
+          <span className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
+            Pilih ukuran cetak lalu atur harga eceran, grosir, dan HPP vendor per pcs.
+          </span>
+        </div>
+
         <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
           {dtfPrices.map((d) => {
             const active = d.code === selectedDtf?.code;
@@ -335,45 +358,75 @@ export default function KaosLabDtfVendorTab({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          <input
-            type="text"
-            inputMode="numeric"
-            value={dtfRetailInput}
-            onChange={(e) => setDtfRetailInput(e.target.value)}
-            placeholder="Eceran DTF"
-            className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-            style={{
-              backgroundColor: PND_ADMIN.white,
-              borderColor: PND_ADMIN.border,
-              color: PND_ADMIN.navy,
-            }}
-          />
-          <input
-            type="text"
-            inputMode="numeric"
-            value={dtfWholesaleInput}
-            onChange={(e) => setDtfWholesaleInput(e.target.value)}
-            placeholder="Grosir DTF"
-            className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-            style={{
-              backgroundColor: PND_ADMIN.white,
-              borderColor: PND_ADMIN.border,
-              color: PND_ADMIN.navy,
-            }}
-          />
-          <input
-            type="text"
-            inputMode="numeric"
-            value={dtfVendorHppInput}
-            onChange={(e) => setDtfVendorHppInput(e.target.value)}
-            placeholder="HPP/pcs"
-            className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-            style={{
-              backgroundColor: PND_ADMIN.white,
-              borderColor: PND_ADMIN.border,
-              color: PND_ADMIN.navy,
-            }}
-          />
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="kaoslab-dtf-retail"
+              className="text-xs font-bold"
+              style={{ color: PND_ADMIN.navy }}
+            >
+              Harga Eceran (Rp)
+            </label>
+            <input
+              id="kaoslab-dtf-retail"
+              type="text"
+              inputMode="numeric"
+              value={dtfRetailInput}
+              onChange={(e) => setDtfRetailInput(e.target.value)}
+              placeholder="Contoh: 20000"
+              className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+              style={{
+                backgroundColor: PND_ADMIN.white,
+                borderColor: PND_ADMIN.border,
+                color: PND_ADMIN.navy,
+              }}
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="kaoslab-dtf-wholesale"
+              className="text-xs font-bold"
+              style={{ color: PND_ADMIN.navy }}
+            >
+              Harga Grosir (Rp)
+            </label>
+            <input
+              id="kaoslab-dtf-wholesale"
+              type="text"
+              inputMode="numeric"
+              value={dtfWholesaleInput}
+              onChange={(e) => setDtfWholesaleInput(e.target.value)}
+              placeholder="Contoh: 18000"
+              className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+              style={{
+                backgroundColor: PND_ADMIN.white,
+                borderColor: PND_ADMIN.border,
+                color: PND_ADMIN.navy,
+              }}
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="kaoslab-dtf-hpp"
+              className="text-xs font-bold"
+              style={{ color: PND_ADMIN.navy }}
+            >
+              HPP Vendor / Pcs (Rp)
+            </label>
+            <input
+              id="kaoslab-dtf-hpp"
+              type="text"
+              inputMode="numeric"
+              value={dtfVendorHppInput}
+              onChange={(e) => setDtfVendorHppInput(e.target.value)}
+              placeholder="Contoh: 12000"
+              className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+              style={{
+                backgroundColor: PND_ADMIN.white,
+                borderColor: PND_ADMIN.border,
+                color: PND_ADMIN.navy,
+              }}
+            />
+          </div>
         </div>
 
         <button
@@ -398,53 +451,88 @@ export default function KaosLabDtfVendorTab({
           borderColor: PND_ADMIN.border,
         }}
       >
-        <span
-          className="text-xs font-bold"
-          style={{ color: PND_ADMIN.navy }}
-        >
-          Kalkulator Layout DTF (cm x cm)
-        </span>
+        <div className="flex flex-col gap-0.5">
+          <span
+            className="text-xs font-bold"
+            style={{ color: PND_ADMIN.navy }}
+          >
+            2. Kalkulator Layout DTF (cm x cm)
+          </span>
+          <span className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
+            Hitung estimasi kebutuhan meteran dan biaya cetak per vendor aktif.
+          </span>
+        </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          <input
-            type="text"
-            inputMode="numeric"
-            value={layoutWidthCm}
-            onChange={(e) => setLayoutWidthCm(e.target.value)}
-            placeholder="Lebar cm"
-            className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-            style={{
-              backgroundColor: PND_ADMIN.white,
-              borderColor: PND_ADMIN.border,
-              color: PND_ADMIN.navy,
-            }}
-          />
-          <input
-            type="text"
-            inputMode="numeric"
-            value={layoutHeightCm}
-            onChange={(e) => setLayoutHeightCm(e.target.value)}
-            placeholder="Tinggi cm"
-            className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-            style={{
-              backgroundColor: PND_ADMIN.white,
-              borderColor: PND_ADMIN.border,
-              color: PND_ADMIN.navy,
-            }}
-          />
-          <input
-            type="text"
-            inputMode="numeric"
-            value={layoutQty}
-            onChange={(e) => setLayoutQty(e.target.value)}
-            placeholder="Qty"
-            className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-            style={{
-              backgroundColor: PND_ADMIN.white,
-              borderColor: PND_ADMIN.border,
-              color: PND_ADMIN.navy,
-            }}
-          />
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="kaoslab-layout-w"
+              className="text-xs font-bold"
+              style={{ color: PND_ADMIN.navy }}
+            >
+              Lebar Desain (cm)
+            </label>
+            <input
+              id="kaoslab-layout-w"
+              type="text"
+              inputMode="numeric"
+              value={layoutWidthCm}
+              onChange={(e) => setLayoutWidthCm(e.target.value)}
+              placeholder="Contoh: 30"
+              className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+              style={{
+                backgroundColor: PND_ADMIN.white,
+                borderColor: PND_ADMIN.border,
+                color: PND_ADMIN.navy,
+              }}
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="kaoslab-layout-h"
+              className="text-xs font-bold"
+              style={{ color: PND_ADMIN.navy }}
+            >
+              Tinggi Desain (cm)
+            </label>
+            <input
+              id="kaoslab-layout-h"
+              type="text"
+              inputMode="numeric"
+              value={layoutHeightCm}
+              onChange={(e) => setLayoutHeightCm(e.target.value)}
+              placeholder="Contoh: 40"
+              className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+              style={{
+                backgroundColor: PND_ADMIN.white,
+                borderColor: PND_ADMIN.border,
+                color: PND_ADMIN.navy,
+              }}
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="kaoslab-layout-qty"
+              className="text-xs font-bold"
+              style={{ color: PND_ADMIN.navy }}
+            >
+              Jumlah Cetak (Qty)
+            </label>
+            <input
+              id="kaoslab-layout-qty"
+              type="text"
+              inputMode="numeric"
+              value={layoutQty}
+              onChange={(e) => setLayoutQty(e.target.value)}
+              placeholder="Contoh: 5"
+              className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+              style={{
+                backgroundColor: PND_ADMIN.white,
+                borderColor: PND_ADMIN.border,
+                color: PND_ADMIN.navy,
+              }}
+            />
+          </div>
         </div>
 
         <div className="flex flex-col gap-1.5">
@@ -476,7 +564,7 @@ export default function KaosLabDtfVendorTab({
           className="text-xs font-bold"
           style={{ color: PND_ADMIN.navy }}
         >
-          Vendor Aktif
+          3. Vendor Aktif
         </span>
 
         <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
@@ -509,32 +597,42 @@ export default function KaosLabDtfVendorTab({
         </div>
 
         {activeVendor && (
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              inputMode="numeric"
-              value={vendorPriceInput}
-              onChange={(e) => setVendorPriceInput(e.target.value)}
-              placeholder="Harga / meter"
-              className="flex-1 min-w-0 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-              style={{
-                backgroundColor: PND_ADMIN.white,
-                borderColor: PND_ADMIN.border,
-                color: PND_ADMIN.navy,
-              }}
-            />
-            <button
-              type="button"
-              onClick={handleSaveActiveVendorPrice}
-              className="px-3.5 py-2.5 rounded-xl text-xs font-extrabold border shrink-0 cursor-pointer"
-              style={{
-                backgroundColor: PND_ADMIN.navySoft,
-                borderColor: PND_ADMIN.navy,
-                color: PND_ADMIN.navy,
-              }}
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="kaoslab-active-vendor-price"
+              className="text-xs font-bold"
+              style={{ color: PND_ADMIN.navy }}
             >
-              Simpan Tarif
-            </button>
+              Tarif {activeVendor.name} per Meter (Rp)
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                id="kaoslab-active-vendor-price"
+                type="text"
+                inputMode="numeric"
+                value={vendorPriceInput}
+                onChange={(e) => setVendorPriceInput(e.target.value)}
+                placeholder="Contoh: 28000"
+                className="flex-1 min-w-0 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+                style={{
+                  backgroundColor: PND_ADMIN.white,
+                  borderColor: PND_ADMIN.border,
+                  color: PND_ADMIN.navy,
+                }}
+              />
+              <button
+                type="button"
+                onClick={handleSaveActiveVendorPrice}
+                className="px-3.5 py-2.5 rounded-xl text-xs font-extrabold border shrink-0 cursor-pointer"
+                style={{
+                  backgroundColor: PND_ADMIN.navySoft,
+                  borderColor: PND_ADMIN.navy,
+                  color: PND_ADMIN.navy,
+                }}
+              >
+                Simpan Tarif
+              </button>
+            </div>
           </div>
         )}
 
@@ -542,62 +640,102 @@ export default function KaosLabDtfVendorTab({
           className="text-xs font-bold pt-1"
           style={{ color: PND_ADMIN.navy }}
         >
-          Tambah Vendor DTF Baru
+          4. Tambah Vendor DTF Baru
         </span>
 
-        <input
-          type="text"
-          value={newVendorName}
-          onChange={(e) => setNewVendorName(e.target.value)}
-          placeholder="Nama vendor DTF"
-          className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-          style={{
-            backgroundColor: PND_ADMIN.white,
-            borderColor: PND_ADMIN.border,
-            color: PND_ADMIN.navy,
-          }}
-        />
+        <div className="flex flex-col gap-1">
+          <label
+            htmlFor="kaoslab-new-vendor-name"
+            className="text-xs font-bold"
+            style={{ color: PND_ADMIN.navy }}
+          >
+            Nama Vendor
+          </label>
+          <input
+            id="kaoslab-new-vendor-name"
+            type="text"
+            value={newVendorName}
+            onChange={(e) => setNewVendorName(e.target.value)}
+            placeholder="Contoh: Vendor DTF Cirebon"
+            className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+            style={{
+              backgroundColor: PND_ADMIN.white,
+              borderColor: PND_ADMIN.border,
+              color: PND_ADMIN.navy,
+            }}
+          />
+        </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          <input
-            type="text"
-            inputMode="numeric"
-            value={newVendorPrice}
-            onChange={(e) => setNewVendorPrice(e.target.value)}
-            placeholder="Harga/m"
-            className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-            style={{
-              backgroundColor: PND_ADMIN.white,
-              borderColor: PND_ADMIN.border,
-              color: PND_ADMIN.navy,
-            }}
-          />
-          <input
-            type="text"
-            inputMode="numeric"
-            value={newVendorWidth}
-            onChange={(e) => setNewVendorWidth(e.target.value)}
-            placeholder="Lebar cm"
-            className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-            style={{
-              backgroundColor: PND_ADMIN.white,
-              borderColor: PND_ADMIN.border,
-              color: PND_ADMIN.navy,
-            }}
-          />
-          <input
-            type="text"
-            inputMode="numeric"
-            value={newVendorLength}
-            onChange={(e) => setNewVendorLength(e.target.value)}
-            placeholder="Panjang cm"
-            className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-            style={{
-              backgroundColor: PND_ADMIN.white,
-              borderColor: PND_ADMIN.border,
-              color: PND_ADMIN.navy,
-            }}
-          />
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="kaoslab-new-vendor-price"
+              className="text-xs font-bold"
+              style={{ color: PND_ADMIN.navy }}
+            >
+              Harga / Meter (Rp)
+            </label>
+            <input
+              id="kaoslab-new-vendor-price"
+              type="text"
+              inputMode="numeric"
+              value={newVendorPrice}
+              onChange={(e) => setNewVendorPrice(e.target.value)}
+              placeholder="Contoh: 28000"
+              className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+              style={{
+                backgroundColor: PND_ADMIN.white,
+                borderColor: PND_ADMIN.border,
+                color: PND_ADMIN.navy,
+              }}
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="kaoslab-new-vendor-w"
+              className="text-xs font-bold"
+              style={{ color: PND_ADMIN.navy }}
+            >
+              Lebar Roll (cm)
+            </label>
+            <input
+              id="kaoslab-new-vendor-w"
+              type="text"
+              inputMode="numeric"
+              value={newVendorWidth}
+              onChange={(e) => setNewVendorWidth(e.target.value)}
+              placeholder="Contoh: 58"
+              className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+              style={{
+                backgroundColor: PND_ADMIN.white,
+                borderColor: PND_ADMIN.border,
+                color: PND_ADMIN.navy,
+              }}
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="kaoslab-new-vendor-l"
+              className="text-xs font-bold"
+              style={{ color: PND_ADMIN.navy }}
+            >
+              Panjang Roll (cm)
+            </label>
+            <input
+              id="kaoslab-new-vendor-l"
+              type="text"
+              inputMode="numeric"
+              value={newVendorLength}
+              onChange={(e) => setNewVendorLength(e.target.value)}
+              placeholder="Contoh: 100"
+              className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+              style={{
+                backgroundColor: PND_ADMIN.white,
+                borderColor: PND_ADMIN.border,
+                color: PND_ADMIN.navy,
+              }}
+            />
+          </div>
         </div>
 
         <button

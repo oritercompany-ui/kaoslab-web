@@ -150,21 +150,21 @@ export default function KaosLabAdminPanel({
 
   const updateProductById = useCallback(
     (productId: string, updater: (p: Product) => Product) => {
+      const target = products.find((p) => p.id === productId);
+      if (!target) return;
+
       const nowIso = new Date().toISOString();
-      let updatedItem: Product | null = null;
+      const updatedItem: Product = {
+        ...updater(target),
+        updatedAt: nowIso,
+      };
+
       onChangeProducts((prev) =>
-        prev.map((p) => {
-          if (p.id !== productId) return p;
-          const next = { ...updater(p), updatedAt: nowIso };
-          updatedItem = next;
-          return next;
-        })
+        prev.map((p) => (p.id === productId ? updatedItem : p))
       );
-      if (updatedItem) {
-        void syncProductToSupabase(updatedItem, syncOpts);
-      }
+      void syncProductToSupabase(updatedItem, syncOpts);
     },
-    [onChangeProducts, syncOpts]
+    [products, onChangeProducts, syncOpts]
   );
 
   const handleSaveProductDetails = useCallback(() => {
@@ -407,7 +407,10 @@ export default function KaosLabAdminPanel({
           className="text-xs font-bold"
           style={{ color: PND_ADMIN.navy }}
         >
-          Produk Aktif
+          1. Pilih Produk Aktif
+        </span>
+        <span className="text-[11px]" style={{ color: '#475569' }}>
+          Klik produk di bawah untuk mengubah detail, harga, ukuran, atau warna.
         </span>
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
           {products.map((p) => {
@@ -446,14 +449,14 @@ export default function KaosLabAdminPanel({
             className="text-xs font-bold"
             style={{ color: PND_ADMIN.navy }}
           >
-            Nama Produk
+            2. Nama Produk
           </label>
           <input
             id="kaoslab-edit-prod-name"
             type="text"
             value={editProdName}
             onChange={(e) => setEditProdName(e.target.value)}
-            placeholder="Nama kaos"
+            placeholder="Contoh: Cotton Combed 24s"
             className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
             style={{
               backgroundColor: PND_ADMIN.white,
@@ -478,6 +481,7 @@ export default function KaosLabAdminPanel({
               inputMode="numeric"
               value={retailInput}
               onChange={(e) => setRetailInput(e.target.value)}
+              placeholder="Contoh: 50000"
               className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
               style={{
                 backgroundColor: PND_ADMIN.white,
@@ -501,6 +505,7 @@ export default function KaosLabAdminPanel({
               inputMode="numeric"
               value={wholesaleInput}
               onChange={(e) => setWholesaleInput(e.target.value)}
+              placeholder="Contoh: 47000"
               className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
               style={{
                 backgroundColor: PND_ADMIN.white,
@@ -635,7 +640,7 @@ export default function KaosLabAdminPanel({
             className="text-xs font-bold"
             style={{ color: PND_ADMIN.navy }}
           >
-            Batas Minimal Grosir (pcs)
+            3. Batas Minimal Grosir (pcs)
           </label>
           <div className="flex flex-col sm:flex-row gap-2">
             <input
@@ -644,6 +649,7 @@ export default function KaosLabAdminPanel({
               inputMode="numeric"
               value={minQtyInput}
               onChange={(e) => setMinQtyInput(e.target.value)}
+              placeholder="Contoh: 12"
               className="flex-1 min-w-0 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
               style={{
                 backgroundColor: PND_ADMIN.white,
@@ -671,7 +677,7 @@ export default function KaosLabAdminPanel({
             className="text-xs font-bold"
             style={{ color: PND_ADMIN.navy }}
           >
-            Surcharge per Ukuran
+            4. Surcharge per Ukuran
           </span>
           <div className="flex flex-wrap gap-2">
             {ALL_SIZES.map((sz) => {
@@ -696,31 +702,42 @@ export default function KaosLabAdminPanel({
           </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row gap-2">
-          <input
-            type="text"
-            inputMode="numeric"
-            value={surchargeInput}
-            onChange={(e) => setSurchargeInput(e.target.value)}
-            className="flex-1 min-w-0 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-            style={{
-              backgroundColor: PND_ADMIN.white,
-              borderColor: PND_ADMIN.border,
-              color: PND_ADMIN.navy,
-            }}
-          />
-          <button
-            type="button"
-            onClick={handleSaveSizeSurcharge}
-            className="px-3.5 py-2.5 rounded-xl text-xs font-extrabold border shrink-0 cursor-pointer"
-            style={{
-              backgroundColor: PND_ADMIN.navySoft,
-              borderColor: PND_ADMIN.navy,
-              color: PND_ADMIN.navy,
-            }}
+        <div className="flex flex-col gap-1">
+          <label
+            htmlFor="kaoslab-surcharge-input"
+            className="text-xs font-bold"
+            style={{ color: PND_ADMIN.navy }}
           >
-            Simpan Surcharge
-          </button>
+            Biaya Tambahan Size {selectedSurchargeSize} (Rp)
+          </label>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              id="kaoslab-surcharge-input"
+              type="text"
+              inputMode="numeric"
+              value={surchargeInput}
+              onChange={(e) => setSurchargeInput(e.target.value)}
+              placeholder="Contoh: 5000"
+              className="flex-1 min-w-0 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+              style={{
+                backgroundColor: PND_ADMIN.white,
+                borderColor: PND_ADMIN.border,
+                color: PND_ADMIN.navy,
+              }}
+            />
+            <button
+              type="button"
+              onClick={handleSaveSizeSurcharge}
+              className="px-3.5 py-2.5 rounded-xl text-xs font-extrabold border shrink-0 cursor-pointer"
+              style={{
+                backgroundColor: PND_ADMIN.navySoft,
+                borderColor: PND_ADMIN.navy,
+                color: PND_ADMIN.navy,
+              }}
+            >
+              Simpan Surcharge
+            </button>
+          </div>
         </div>
       </div>
 
@@ -736,40 +753,23 @@ export default function KaosLabAdminPanel({
           className="text-xs font-bold"
           style={{ color: PND_ADMIN.navy }}
         >
-          Tambah Produk Baru
+          5. Tambah Produk Baru
         </span>
 
-        <input
-          type="text"
-          value={newProdName}
-          onChange={(e) => setNewProdName(e.target.value)}
-          placeholder="Contoh: Cotton Combed 30s Oversize"
-          className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-          style={{
-            backgroundColor: PND_ADMIN.white,
-            borderColor: PND_ADMIN.border,
-            color: PND_ADMIN.navy,
-          }}
-        />
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div className="flex flex-col gap-1">
+          <label
+            htmlFor="kaoslab-new-prod-name"
+            className="text-xs font-bold"
+            style={{ color: PND_ADMIN.navy }}
+          >
+            Nama Produk Baru
+          </label>
           <input
+            id="kaoslab-new-prod-name"
             type="text"
-            value={newProdFabric}
-            onChange={(e) => setNewProdFabric(e.target.value)}
-            placeholder="Bahan"
-            className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-            style={{
-              backgroundColor: PND_ADMIN.white,
-              borderColor: PND_ADMIN.border,
-              color: PND_ADMIN.navy,
-            }}
-          />
-          <input
-            type="text"
-            value={newProdBrand}
-            onChange={(e) => setNewProdBrand(e.target.value)}
-            placeholder="Brand"
+            value={newProdName}
+            onChange={(e) => setNewProdName(e.target.value)}
+            placeholder="Contoh: Cotton Combed 30s Oversize"
             className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
             style={{
               backgroundColor: PND_ADMIN.white,
@@ -780,32 +780,99 @@ export default function KaosLabAdminPanel({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <input
-            type="text"
-            inputMode="numeric"
-            value={newProdRetail}
-            onChange={(e) => setNewProdRetail(e.target.value)}
-            placeholder="Harga Eceran"
-            className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-            style={{
-              backgroundColor: PND_ADMIN.white,
-              borderColor: PND_ADMIN.border,
-              color: PND_ADMIN.navy,
-            }}
-          />
-          <input
-            type="text"
-            inputMode="numeric"
-            value={newProdWholesale}
-            onChange={(e) => setNewProdWholesale(e.target.value)}
-            placeholder="Harga Grosir"
-            className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-            style={{
-              backgroundColor: PND_ADMIN.white,
-              borderColor: PND_ADMIN.border,
-              color: PND_ADMIN.navy,
-            }}
-          />
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="kaoslab-new-prod-fabric"
+              className="text-xs font-bold"
+              style={{ color: PND_ADMIN.navy }}
+            >
+              Bahan Kain
+            </label>
+            <input
+              id="kaoslab-new-prod-fabric"
+              type="text"
+              value={newProdFabric}
+              onChange={(e) => setNewProdFabric(e.target.value)}
+              placeholder="Contoh: Cotton Combed 24s"
+              className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+              style={{
+                backgroundColor: PND_ADMIN.white,
+                borderColor: PND_ADMIN.border,
+                color: PND_ADMIN.navy,
+              }}
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="kaoslab-new-prod-brand"
+              className="text-xs font-bold"
+              style={{ color: PND_ADMIN.navy }}
+            >
+              Brand / Seri
+            </label>
+            <input
+              id="kaoslab-new-prod-brand"
+              type="text"
+              value={newProdBrand}
+              onChange={(e) => setNewProdBrand(e.target.value)}
+              placeholder="Contoh: Premium"
+              className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+              style={{
+                backgroundColor: PND_ADMIN.white,
+                borderColor: PND_ADMIN.border,
+                color: PND_ADMIN.navy,
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="kaoslab-new-prod-retail"
+              className="text-xs font-bold"
+              style={{ color: PND_ADMIN.navy }}
+            >
+              Harga Eceran (Rp)
+            </label>
+            <input
+              id="kaoslab-new-prod-retail"
+              type="text"
+              inputMode="numeric"
+              value={newProdRetail}
+              onChange={(e) => setNewProdRetail(e.target.value)}
+              placeholder="Contoh: 50000"
+              className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+              style={{
+                backgroundColor: PND_ADMIN.white,
+                borderColor: PND_ADMIN.border,
+                color: PND_ADMIN.navy,
+              }}
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="kaoslab-new-prod-wholesale"
+              className="text-xs font-bold"
+              style={{ color: PND_ADMIN.navy }}
+            >
+              Harga Grosir (Rp)
+            </label>
+            <input
+              id="kaoslab-new-prod-wholesale"
+              type="text"
+              inputMode="numeric"
+              value={newProdWholesale}
+              onChange={(e) => setNewProdWholesale(e.target.value)}
+              placeholder="Contoh: 47000"
+              className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+              style={{
+                backgroundColor: PND_ADMIN.white,
+                borderColor: PND_ADMIN.border,
+                color: PND_ADMIN.navy,
+              }}
+            />
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-2 pt-0.5">

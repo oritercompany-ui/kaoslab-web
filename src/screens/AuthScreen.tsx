@@ -8,7 +8,6 @@ import {
 } from '../authStaff';
 import kaoslabLogo from '../assets/kaoslab.png';
 
-
 export type AuthRole = 'ADMIN' | 'GUEST_ORDER' | 'OWNER' | 'STAFF';
 
 export interface AuthSession {
@@ -51,7 +50,7 @@ export default function AuthScreen({
   logoSrc,
 }: AuthScreenProps) {
   const availableAccounts = useMemo<KaosLabUserAccount[]>(() => {
-    if (accounts && accounts.length > 0) {
+    if (accounts !== undefined) {
       return accounts;
     }
     return DEFAULT_OWNER_ACCOUNTS.map((acc) =>
@@ -75,6 +74,8 @@ export default function AuthScreen({
   const [errorText, setErrorText] = useState<string>('');
   const [logoLoadFailed, setLogoLoadFailed] = useState<boolean>(false);
 
+  const resolvedLogoSrc = logoSrc || kaoslabLogo;
+
   useEffect(() => {
     if (!roleAccounts.some((a) => a.id === selectedUserId)) {
       setSelectedUserId(roleAccounts[0]?.id ?? '');
@@ -83,7 +84,7 @@ export default function AuthScreen({
 
   useEffect(() => {
     setLogoLoadFailed(false);
-  }, [logoSrc]);
+  }, [resolvedLogoSrc]);
 
   const activeAccount = useMemo(
     () => roleAccounts.find((a) => a.id === selectedUserId) ?? roleAccounts[0],
@@ -114,16 +115,15 @@ export default function AuthScreen({
     }
 
     const result = authenticateKaosLabUser({
-  accounts: availableAccounts,
-  userId: activeAccount.id,
-  pin: pinInput,
-});
+      accounts: availableAccounts,
+      userId: activeAccount.id,
+      pin: pinInput,
+    });
 
-if (result.ok === false) {
-  setErrorText(result.reason);
-  return;
-}
-
+    if (result.ok === false) {
+      setErrorText(result.reason);
+      return;
+    }
 
     const opSession: ActiveOperatorSession = result.session;
     setErrorText('');
@@ -138,15 +138,6 @@ if (result.ok === false) {
       authenticatedAt: opSession.loggedInAt,
     });
   }, [activeAccount, availableAccounts, pinInput, selectedRole, onAuthenticated]);
-
-  const handleDemoQuickFill = useCallback(() => {
-    if (!activeAccount) {
-      window.alert('Pilih akun OWNER atau STAFF terlebih dahulu.');
-      return;
-    }
-    setErrorText('');
-    setPinInput(activeAccount.pin);
-  }, [activeAccount]);
 
   const handleSubmitForm = useCallback(
     (e: React.FormEvent<HTMLFormElement>) => {
@@ -163,29 +154,29 @@ if (result.ok === false) {
     >
       <div className="w-full max-w-md flex flex-col gap-5">
         {/* LOGO TENGAH & SLOGAN */}
-            <div className="flex flex-col items-center gap-2">
-            <div
-                className="w-24 h-24 rounded-3xl overflow-hidden flex items-center justify-center border-2"
-                style={{
-                backgroundColor: PND_AUTH.pinkSoft,
-                borderColor: PND_AUTH.pink,
-                }}
-            >
-                {!logoLoadFailed ? (
-                <img
-                    src={kaoslabLogo}
-                    alt={brandName}
-                    className="w-full h-full object-cover"
-                    onError={() => setLogoLoadFailed(true)}
-                />
-                ) : (
-                <span
-                    className="text-2xl font-extrabold"
-                    style={{ color: PND_AUTH.navy }}
-                >
-                    KL
-                </span>
-                )}
+        <div className="flex flex-col items-center gap-2">
+          <div
+            className="w-24 h-24 rounded-3xl overflow-hidden flex items-center justify-center border-2"
+            style={{
+              backgroundColor: PND_AUTH.pinkSoft,
+              borderColor: PND_AUTH.pink,
+            }}
+          >
+            {!logoLoadFailed ? (
+              <img
+                src={resolvedLogoSrc}
+                alt={brandName}
+                className="w-full h-full object-cover"
+                onError={() => setLogoLoadFailed(true)}
+              />
+            ) : (
+              <span
+                className="text-2xl font-extrabold"
+                style={{ color: PND_AUTH.navy }}
+              >
+                KL
+              </span>
+            )}
           </div>
 
           <h1
@@ -239,7 +230,7 @@ if (result.ok === false) {
         {/* FORM LOGIN */}
         <form
           onSubmit={handleSubmitForm}
-          className="rounded-3xl p-4 sm:p-5 border"
+          className="rounded-3xl p-4 sm:p-5 border shadow-xs"
           style={{
             backgroundColor: PND_AUTH.white,
             borderColor: PND_AUTH.border,
@@ -310,7 +301,7 @@ if (result.ok === false) {
             }}
             placeholder="Masukkan PIN"
             maxLength={8}
-            className="w-full rounded-[14px] px-3.5 py-3 text-sm border outline-none"
+            className="w-full rounded-[14px] px-3.5 py-3 text-sm border outline-none transition focus:border-pink-500 focus:ring-2 focus:ring-pink-500/15"
             style={{
               backgroundColor: PND_AUTH.canvas,
               borderColor: PND_AUTH.border,
@@ -327,31 +318,16 @@ if (result.ok === false) {
             </p>
           ) : null}
 
-          <div className="flex gap-2.5 mt-4">
-            <button
-              type="button"
-              onClick={handleDemoQuickFill}
-              className="px-4 py-3 rounded-full text-xs font-extrabold border cursor-pointer shrink-0"
-              style={{
-                backgroundColor: PND_AUTH.navySoft,
-                borderColor: PND_AUTH.border,
-                color: PND_AUTH.navy,
-              }}
-            >
-              Isi PIN
-            </button>
-
-            <button
-              type="submit"
-              className="flex-1 py-3 rounded-full text-[13px] font-extrabold cursor-pointer"
-              style={{
-                backgroundColor: PND_AUTH.pink,
-                color: PND_AUTH.white,
-              }}
-            >
-              Masuk
-            </button>
-          </div>
+          <button
+            type="submit"
+            className="w-full mt-4 py-3 rounded-full text-[13px] font-extrabold cursor-pointer transition hover:opacity-95"
+            style={{
+              backgroundColor: PND_AUTH.pink,
+              color: PND_AUTH.white,
+            }}
+          >
+            Masuk
+          </button>
         </form>
       </div>
     </div>

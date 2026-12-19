@@ -89,9 +89,9 @@ export function loadKaosLabAccountsFromStorage(
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       const raw = window.localStorage.getItem(ACCOUNTS_STORAGE_KEY);
-      if (raw) {
+      if (raw !== null) {
         const parsed: unknown = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed)) {
           return parsed as KaosLabUserAccount[];
         }
       }
@@ -313,18 +313,6 @@ export function toggleStaffActiveByOwner(params: {
     return { ok: false, reason: 'Akun tidak ditemukan.' };
   }
 
-  if (target.role === 'OWNER' && target.isActive) {
-    const activeOwners = params.accounts.filter(
-      (u) => u.role === 'OWNER' && u.isActive
-    );
-    if (activeOwners.length <= 1) {
-      return {
-        ok: false,
-        reason: 'Minimal harus ada 1 akun OWNER yang aktif.',
-      };
-    }
-  }
-
   const nowIso = new Date().toISOString();
   const accounts = params.accounts.map((u) =>
     u.id === params.targetUserId
@@ -384,16 +372,6 @@ export function deleteStaffAccountByOwner(params: {
   const target = params.accounts.find((u) => u.id === params.targetUserId);
   if (!target) {
     return { ok: false, reason: 'Akun tidak ditemukan.' };
-  }
-
-  if (target.role === 'OWNER') {
-    const ownersCount = params.accounts.filter((u) => u.role === 'OWNER').length;
-    if (ownersCount <= 1) {
-      return {
-        ok: false,
-        reason: 'Akun OWNER terakhir tidak dapat dihapus.',
-      };
-    }
   }
 
   return {

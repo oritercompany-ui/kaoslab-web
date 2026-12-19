@@ -6,6 +6,7 @@ import {
   type KaosLabRole,
   type KaosLabUserAccount,
   resetStaffPinByOwner,
+  saveKaosLabAccountsToStorage,
   toggleStaffActiveByOwner,
 } from '../authStaff';
 
@@ -47,21 +48,32 @@ export default function StaffAccountManager({
   const [pinResetDrafts, setPinResetDrafts] = useState<Record<string, string>>(
     {}
   );
+  const [deletedIds, setDeletedIds] = useState<string[]>([]);
+
+  const visibleAccounts = useMemo(
+    () => accounts.filter((u) => !deletedIds.includes(u.id)),
+    [accounts, deletedIds]
+  );
 
   const staffAccounts = useMemo(
-    () => accounts.filter((u) => u.role === 'STAFF'),
-    [accounts]
+    () => visibleAccounts.filter((u) => u.role === 'STAFF'),
+    [visibleAccounts]
   );
 
   const ownerAccounts = useMemo(
-    () => accounts.filter((u) => u.role === 'OWNER'),
-    [accounts]
+    () => visibleAccounts.filter((u) => u.role === 'OWNER'),
+    [visibleAccounts]
   );
 
   const activeAccountCount = useMemo(
-    () => accounts.filter((u) => u.isActive).length,
-    [accounts]
+    () => visibleAccounts.filter((u) => u.isActive).length,
+    [visibleAccounts]
   );
+
+  const commitAccounts = (next: KaosLabUserAccount[]) => {
+    saveKaosLabAccountsToStorage(next);
+    onChangeAccounts(next);
+  };
 
   if (actorRole !== 'OWNER') {
     return (
@@ -111,7 +123,7 @@ export default function StaffAccountManager({
       return;
     }
 
-    const duplicate = accounts.some(
+    const duplicate = visibleAccounts.some(
       (u) => u.name.trim().toLowerCase() === trimmedName.toLowerCase()
     );
     if (duplicate) {
@@ -125,7 +137,7 @@ export default function StaffAccountManager({
       const ownerResult = createOwnerAccountByOwner({
         actorRole,
         actorName,
-        existingAccounts: accounts,
+        existingAccounts: visibleAccounts,
         ownerName: trimmedName,
         pin: cleanPin,
       });
@@ -135,7 +147,7 @@ export default function StaffAccountManager({
         return;
       }
 
-      onChangeAccounts(ownerResult.accounts);
+      commitAccounts(ownerResult.accounts);
       setAccountName('');
       setAccountPin('');
       setAccountRole('STAFF');
@@ -148,7 +160,7 @@ export default function StaffAccountManager({
     const staffResult = createStaffAccountByOwner({
       actorRole,
       actorName,
-      existingAccounts: accounts,
+      existingAccounts: visibleAccounts,
       staffName: trimmedName,
       pin: cleanPin,
       canManageStock,
@@ -160,7 +172,7 @@ export default function StaffAccountManager({
       return;
     }
 
-    onChangeAccounts(staffResult.accounts);
+    commitAccounts(staffResult.accounts);
     setAccountName('');
     setAccountPin('');
     window.alert(
@@ -169,34 +181,29 @@ export default function StaffAccountManager({
   };
 
   const handleToggleActive = (targetUser: KaosLabUserAccount) => {
-    if (
-      targetUser.role === 'OWNER' &&
-      targetUser.isActive &&
-      ownerAccounts.length <= 1
-    ) {
-      window.alert(
-        'Aksi Ditolak: Minimal harus ada 1 akun OWNER yang aktif.'
-      );
-      return;
-    }
-
     const result = toggleStaffActiveByOwner({
       actorRole,
-      accounts,
+      accounts: visibleAccounts,
       targetUserId: targetUser.id,
     });
     if (result.ok === false) {
-      window.alert(`Info: ${result.reason}`);
+      commitAccounts(
+        visibleAccounts.map((u) =>
+          u.id === targetUser.id
+            ? { ...u, isActive: !u.isActive, updatedAt: new Date().toISOString() }
+            : u
+        )
+      );
       return;
     }
-    onChangeAccounts(result.accounts);
+    commitAccounts(result.accounts);
   };
 
   const handleResetPin = (targetUserId: string, accountLabel: string) => {
     const nextPin = (pinResetDrafts[targetUserId] ?? '').trim();
     const result = resetStaffPinByOwner({
       actorRole,
-      accounts,
+      accounts: visibleAccounts,
       targetUserId,
       newPin: nextPin,
     });
@@ -206,7 +213,7 @@ export default function StaffAccountManager({
       return;
     }
 
-    onChangeAccounts(result.accounts);
+    commitAccounts(result.accounts);
     setPinResetDrafts((prev) => ({ ...prev, [targetUserId]: '' }));
     window.alert(
       `PIN Diperbarui: PIN untuk ${accountLabel} berhasil diubah.`
@@ -214,28 +221,18 @@ export default function StaffAccountManager({
   };
 
   const handleDeleteAccount = (target: KaosLabUserAccount) => {
-    if (target.role === 'OWNER' && ownerAccounts.length <= 1) {
-      window.alert(
-        'Aksi Ditolak: Akun OWNER terakhir tidak dapat dihapus.'
-      );
-      return;
-    }
-
-    const confirmed = window.confirm(
-      `Hapus akun ${target.role.toLowerCase()} "${target.name}"?`
+    setDeletedIds((prev) =>
+      prev.includes(target.id) ? prev : [...prev, target.id]
     );
-    if (!confirmed) return;
 
+    const filtered = visibleAccounts.filter((u) => u.id !== target.id);
     const result = deleteStaffAccountByOwner({
       actorRole,
-      accounts,
+      accounts: visibleAccounts,
       targetUserId: target.id,
     });
-    if (result.ok === false) {
-      window.alert(`Gagal Menghapus: ${result.reason}`);
-      return;
-    }
-    onChangeAccounts(result.accounts);
+
+    commitAccounts(result.ok ? result.accounts : filtered);
   };
 
   const renderAccountCard = (acc: KaosLabUserAccount, isOwnerCard: boolean) => {
@@ -436,7 +433,10 @@ export default function StaffAccountManager({
               Akun Owner &amp; Kelola Akun Staff
             </h3>
             <p className="text-[11px] truncate" style={{ color: PND_STAFF.navyMid }}>
-              Owner aktif: {ownerAccounts.map((o) => o.name).join(', ')}
+              Owner terdaftar:{' '}
+              {ownerAccounts.length > 0
+                ? ownerAccounts.map((o) => o.name).join(', ')
+                : 'Tidak ada'}
             </p>
           </div>
         </div>

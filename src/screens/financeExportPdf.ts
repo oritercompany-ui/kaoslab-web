@@ -81,12 +81,11 @@ export function logFinanceTerminalError(
     typeof errObj?.message === 'string'
       ? errObj.message
       : err instanceof Error
-      ? err.message
-      : typeof err === 'string'
-      ? err
-      : JSON.stringify(err ?? 'Unknown error');
-  const stack =
-    typeof errObj?.stack === 'string' ? `\n${errObj.stack}` : '';
+        ? err.message
+        : typeof err === 'string'
+          ? err
+          : JSON.stringify(err ?? 'Unknown error');
+  const stack = typeof errObj?.stack === 'string' ? `\n${errObj.stack}` : '';
   const meta = extra ? ` | meta=${JSON.stringify(extra)}` : '';
 
   console.error(
@@ -160,6 +159,23 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
     return globalThis.btoa(binary);
   }
   return '';
+}
+
+function utf8ToBase64(text: string): string | undefined {
+  if (typeof globalThis.btoa !== 'function') return undefined;
+  try {
+    if (typeof TextEncoder !== 'undefined') {
+      const bytes = new TextEncoder().encode(text);
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 1) {
+        binary += String.fromCharCode(bytes[i]);
+      }
+      return globalThis.btoa(binary);
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function readEnvValue(key: string): string {
@@ -733,6 +749,95 @@ function buildFinancePdfHtml(params: {
   `;
 }
 
+function waitForImagesInDoc(doc: Document, timeoutMs = 700): Promise<void> {
+  const imgs = Array.from(doc.images || []);
+  if (imgs.length === 0) return Promise.resolve();
+
+  const pending = imgs.filter((img) => !img.complete);
+  if (pending.length === 0) return Promise.resolve();
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+
+    let remaining = pending.length;
+    const onOne = () => {
+      remaining -= 1;
+      if (remaining <= 0) done();
+    };
+
+    pending.forEach((img) => {
+      img.addEventListener('load', onOne, { once: true });
+      img.addEventListener('error', onOne, { once: true });
+    });
+
+    window.setTimeout(done, timeoutMs);
+  });
+}
+
+function printHtmlViaIframe(html: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (typeof document === 'undefined' || !document.body) {
+      resolve(false);
+      return;
+    }
+
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '1px';
+    iframe.style.height = '1px';
+    iframe.style.opacity = '0';
+    iframe.style.pointerEvents = 'none';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+
+    let finished = false;
+    const cleanup = (ok: boolean) => {
+      if (finished) return;
+      finished = true;
+      window.setTimeout(() => {
+        if (iframe.parentNode) {
+          iframe.parentNode.removeChild(iframe);
+        }
+      }, 1500);
+      resolve(ok);
+    };
+
+    try {
+      const frameWin = iframe.contentWindow;
+      const frameDoc = iframe.contentDocument ?? frameWin?.document;
+      if (!frameWin || !frameDoc) {
+        cleanup(false);
+        return;
+      }
+
+      frameDoc.open();
+      frameDoc.write(html);
+      frameDoc.close();
+
+      window.setTimeout(async () => {
+        try {
+          await waitForImagesInDoc(frameDoc, 700);
+          frameWin.focus();
+          frameWin.print();
+          cleanup(true);
+        } catch {
+          cleanup(false);
+        }
+      }, 120);
+    } catch {
+      cleanup(false);
+    }
+  });
+}
+
 export async function exportFinancePdf(
   params: ExportFinancePdfParams
 ): Promise<FinanceExportResult> {
@@ -772,41 +877,19 @@ export async function exportFinancePdf(
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const fileName = `kaoslab-finance-${stamp}.pdf`;
 
-    const printWindow = window.open('', '_blank', 'noopener,noreferrer');
-  if (!printWindow) {
+  const printed = await printHtmlViaIframe(html);
+  if (!printed) {
     const reason = logFinanceTerminalError(
-      'POPUP_BLOCKED',
-      'Pop-up diblokir browser saat membuka jendela cetak laporan'
+      'PRINT_IFRAME',
+      'Gagal membuka konteks cetak laporan pada iframe'
     );
     return {
       ok: false,
-      reason: `Pop-up diblokir browser (${reason}). Izinkan pop-up untuk mencetak atau menyimpan laporan PDF.`,
+      reason: `Gagal menyiapkan pratinjau cetak laporan: ${reason}`,
     };
   }
 
-  try {
-    printWindow.document.open();
-    printWindow.document.write(html);
-    printWindow.document.close();
-    printWindow.focus();
-    window.setTimeout(() => {
-      printWindow.print();
-    }, 180);
-  } catch (err) {
-    const reason = logFinanceTerminalError('PRINT_WINDOW', err, {
-      brandName: params.brandName,
-      htmlLength: html.length,
-    });
-    return {
-      ok: false,
-      reason: `Gagal mencetak laporan: ${reason}`,
-    };
-  }
-
-  const htmlBase64 =
-    typeof globalThis.btoa === 'function'
-      ? globalThis.btoa(unescape(encodeURIComponent(html)))
-      : undefined;
+  const htmlBase64 = utf8ToBase64(html);
 
   const syncRes = await syncFinanceFileToSupabase({
     fileUri: '',

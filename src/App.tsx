@@ -15,6 +15,7 @@ import {
   DEFAULT_OWNER_ACCOUNTS,
   type KaosLabRole,
   type KaosLabUserAccount,
+  saveKaosLabAccountsToStorage,
 } from './authStaff';
 import DashboardHome, {
   type DashboardTargetTab,
@@ -152,10 +153,7 @@ function SplashView() {
       >
         KAOS<span style={{ color: PND_ACCENT.pink }}>LAB</span>
       </div>
-      <div
-        className="text-xs mt-1.5"
-        style={{ color: PND_ACCENT.navy }}
-      >
+      <div className="text-xs mt-1.5" style={{ color: PND_ACCENT.navy }}>
         Studio, Produksi DTF &amp; Operasional Order
       </div>
     </div>
@@ -850,6 +848,18 @@ export default function App() {
   const isApplyingRemoteRef = useRef<boolean>(false);
   const lastPublishedSigRef = useRef<string>('');
   const publishTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const deletedAccountIdsRef = useRef<Set<string>>(new Set());
+
+  const withRemoteGuard = useCallback((fn: () => void) => {
+    isApplyingRemoteRef.current = true;
+    try {
+      fn();
+    } finally {
+      window.setTimeout(() => {
+        isApplyingRemoteRef.current = false;
+      }, 0);
+    }
+  }, []);
 
   const actorRole: KaosLabRole = useMemo(() => {
     if (!session) return 'STAFF';
@@ -924,18 +934,28 @@ export default function App() {
           }
         }
 
-        if (saved.orders?.length) setOrders(saved.orders);
-        if (saved.userAccounts?.length) setUserAccounts(saved.userAccounts);
-        if (saved.cashExpenses?.length) setCashExpenses(saved.cashExpenses);
-        if (saved.debtsReceivables?.length) {
+        if (Array.isArray(saved.orders)) setOrders(saved.orders);
+        if (Array.isArray(saved.userAccounts)) {
+          setUserAccounts(saved.userAccounts);
+        }
+        if (Array.isArray(saved.cashExpenses)) {
+          setCashExpenses(saved.cashExpenses);
+        }
+        if (Array.isArray(saved.debtsReceivables)) {
           setDebtsReceivables(saved.debtsReceivables);
         }
-        if (saved.products?.length) setProducts(saved.products);
-        if (saved.dtfPrices?.length) setDtfPrices(saved.dtfPrices);
-        if (saved.vendors?.length) setVendors(saved.vendors);
+        if (Array.isArray(saved.products) && saved.products.length > 0) {
+          setProducts(saved.products);
+        }
+        if (Array.isArray(saved.dtfPrices) && saved.dtfPrices.length > 0) {
+          setDtfPrices(saved.dtfPrices);
+        }
+        if (Array.isArray(saved.vendors) && saved.vendors.length > 0) {
+          setVendors(saved.vendors);
+        }
         if (saved.pricingConfig) setPricingConfig(saved.pricingConfig);
-        if (saved.stocks?.length) setStocks(saved.stocks);
-        if (saved.priceLogs?.length) setPriceLogs(saved.priceLogs);
+        if (Array.isArray(saved.stocks)) setStocks(saved.stocks);
+        if (Array.isArray(saved.priceLogs)) setPriceLogs(saved.priceLogs);
         if (saved.lanSettings) {
           setLanEnabled(Boolean(saved.lanSettings.enabled));
           const savedUrl = (saved.lanSettings.serverUrl || '').trim();
@@ -997,17 +1017,6 @@ export default function App() {
     }).catch(() => {});
   }, [isHydrated, lanEnabled, lanServerUrl]);
 
-  const withRemoteGuard = useCallback((fn: () => void) => {
-    isApplyingRemoteRef.current = true;
-    try {
-      fn();
-    } finally {
-      window.setTimeout(() => {
-        isApplyingRemoteRef.current = false;
-      }, 200);
-    }
-  }, []);
-
   const applyRemoteSnapshot = useCallback(
     (snapshot: KaosLabLanSnapshot, actor?: string) => {
       withRemoteGuard(() => {
@@ -1020,15 +1029,22 @@ export default function App() {
           });
         }
 
-        const remoteAccounts = snapshot.staffAccounts ?? snapshot.staffAccounts;
+        const remoteAccounts = snapshot.staffAccounts;
         if (Array.isArray(remoteAccounts)) {
           setUserAccounts((prev) => {
+            const filteredRemote = (remoteAccounts as unknown as KaosLabUserAccount[]).filter(
+              (acc) => !deletedAccountIdsRef.current.has(acc.id)
+            );
             const merged = mergeStaffAccountsByLatest(
               prev as unknown as LanStaffAccount[],
-              remoteAccounts as unknown as LanStaffAccount[]
+              filteredRemote as unknown as LanStaffAccount[]
             ) as unknown as KaosLabUserAccount[];
-            void saveUserAccounts(merged).catch(() => {});
-            return merged;
+            const finalAccounts = merged.filter(
+              (acc) => !deletedAccountIdsRef.current.has(acc.id)
+            );
+            saveKaosLabAccountsToStorage(finalAccounts);
+            void saveUserAccounts(finalAccounts).catch(() => {});
+            return finalAccounts;
           });
         }
 
@@ -1178,7 +1194,7 @@ export default function App() {
     const snapshot = buildSnapshotPayload();
     const sig = JSON.stringify({
       o: (snapshot.orders ?? []).length,
-      u: (snapshot.staffAccounts ?? []).length,
+      u: (snapshot.staffAccounts ?? []).map((a) => `${a.id}:${a.isActive}:${a.pin}`),
       e: (snapshot.cashExpenses ?? []).length,
       d: (snapshot.debtsReceivables ?? []).length,
       p: (snapshot.products ?? []).length,
@@ -1247,10 +1263,25 @@ export default function App() {
         | ((prev: KaosLabUserAccount[]) => KaosLabUserAccount[])
     ) => {
       setUserAccounts((prev) => {
-        const next =
+        const rawNext =
           typeof nextOrUpdater === 'function'
             ? nextOrUpdater(prev)
             : nextOrUpdater;
+
+        const nextIds = new Set(rawNext.map((item) => item.id));
+        for (const oldItem of prev) {
+          if (!nextIds.has(oldItem.id)) {
+            deletedAccountIdsRef.current.add(oldItem.id);
+          }
+        }
+        for (const addedItem of rawNext) {
+          deletedAccountIdsRef.current.delete(addedItem.id);
+        }
+
+        const next = rawNext.filter(
+          (item) => !deletedAccountIdsRef.current.has(item.id)
+        );
+        saveKaosLabAccountsToStorage(next);
         void saveUserAccounts(next).catch(() => {});
         return next;
       });
