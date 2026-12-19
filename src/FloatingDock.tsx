@@ -12,13 +12,15 @@ export interface FloatingDockProps {
   isHomeActive: boolean;
   isCreateOrderActive: boolean;
   isListOrderActive: boolean;
+  isProgressActive: boolean;
   onNavigateHome: () => void;
   onNavigateCreateOrder: () => void;
   onNavigateOrderList: () => void;
+  onNavigateProgress: () => void;
 }
 
 interface DockNavItem {
-  key: 'home' | 'create' | 'list';
+  key: 'home' | 'create' | 'list' | 'progress';
   label: string;
   active: boolean;
   onPress: () => void;
@@ -28,9 +30,11 @@ export default function FloatingDock({
   isHomeActive,
   isCreateOrderActive,
   isListOrderActive,
+  isProgressActive,
   onNavigateHome,
   onNavigateCreateOrder,
   onNavigateOrderList,
+  onNavigateProgress,
 }: FloatingDockProps) {
   const navItems = useMemo<DockNavItem[]>(
     () => [
@@ -52,22 +56,30 @@ export default function FloatingDock({
         active: isListOrderActive,
         onPress: onNavigateOrderList,
       },
+      {
+        key: 'progress',
+        label: '◔ Progres',
+        active: isProgressActive,
+        onPress: onNavigateProgress,
+      },
     ],
     [
       isHomeActive,
       isCreateOrderActive,
       isListOrderActive,
+      isProgressActive,
       onNavigateHome,
       onNavigateCreateOrder,
       onNavigateOrderList,
+      onNavigateProgress,
     ]
   );
 
   return (
-    <div className="fixed bottom-4 inset-x-0 z-30 flex justify-center px-4 pointer-events-none">
+    <div className="fixed bottom-4 inset-x-0 z-30 flex justify-center px-3 pointer-events-none">
       <nav
         aria-label="Navigasi utama KaosLab"
-        className="pointer-events-auto flex items-center gap-1.5 p-1.5 rounded-full border shadow-xl max-w-sm w-full"
+        className="pointer-events-auto flex items-center gap-1 p-1.5 rounded-full border shadow-xl max-w-md w-full"
         style={{
           backgroundColor: DOCK_PALETTE.navy,
           borderColor: DOCK_PALETTE.border,
@@ -79,7 +91,7 @@ export default function FloatingDock({
             type="button"
             aria-pressed={item.active}
             onClick={item.onPress}
-            className="flex-1 py-2.5 px-3 rounded-full text-xs sm:text-[13px] transition cursor-pointer truncate flex items-center justify-center"
+            className="flex-1 min-w-0 py-2.5 px-2 sm:px-3 rounded-full text-[11px] sm:text-[13px] transition cursor-pointer truncate flex items-center justify-center"
             style={{
               backgroundColor: item.active ? DOCK_PALETTE.pink : 'transparent',
               color: item.active ? DOCK_PALETTE.white : DOCK_PALETTE.navyMuted,

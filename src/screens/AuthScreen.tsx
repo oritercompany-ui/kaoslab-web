@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   type ActiveOperatorSession,
   authenticateKaosLabUser,
-  DEFAULT_OWNER_ACCOUNTS,
   type KaosLabRole,
   type KaosLabUserAccount,
 } from '../authStaff';
@@ -28,8 +27,6 @@ export interface AuthScreenProps {
   logoSrc?: string;
 }
 
-const DEFAULT_ADMIN_PIN = '123456';
-
 const PND_AUTH = {
   white: '#FFFFFF',
   canvas: '#F8FAFC',
@@ -45,18 +42,13 @@ const PND_AUTH = {
 export default function AuthScreen({
   onAuthenticated,
   accounts,
-  adminPin = DEFAULT_ADMIN_PIN,
   brandName = 'KAOSLAB',
   logoSrc,
 }: AuthScreenProps) {
-  const availableAccounts = useMemo<KaosLabUserAccount[]>(() => {
-    if (accounts !== undefined) {
-      return accounts;
-    }
-    return DEFAULT_OWNER_ACCOUNTS.map((acc) =>
-      acc.id === 'USR-OWNER-RAMA' ? { ...acc, pin: adminPin || acc.pin } : acc
-    );
-  }, [accounts, adminPin]);
+  const availableAccounts = useMemo<KaosLabUserAccount[]>(
+    () => accounts ?? [],
+    [accounts]
+  );
 
   const [selectedRole, setSelectedRole] = useState<KaosLabRole>('OWNER');
   const roleAccounts = useMemo(
@@ -149,7 +141,7 @@ export default function AuthScreen({
 
   return (
     <div
-      className="w-full min-h-screen flex items-center justify-center px-5 py-7"
+      className="w-full min-h-screen flex items-center justify-center px-4 sm:px-5 py-7"
       style={{ backgroundColor: PND_AUTH.canvas }}
     >
       <div className="w-full max-w-md flex flex-col gap-5">

@@ -30,44 +30,7 @@ export type AuthResult<T extends object = Record<string, unknown>> =
 const PIN_REGEX = /^\d{4,8}$/;
 const ACCOUNTS_STORAGE_KEY = '@kaoslab_user_accounts_v1';
 
-export const DEFAULT_OWNER_ACCOUNTS: KaosLabUserAccount[] = [
-  {
-    id: 'USR-OWNER-RAMA',
-    name: 'Rama',
-    role: 'OWNER',
-    pin: '0505',
-    isActive: true,
-    canManageStock: true,
-    canUpdateOrderStatus: true,
-    createdBy: 'SYSTEM',
-    createdAt: '2026-01-01T00:00:00.000Z',
-    updatedAt: '2026-01-01T00:00:00.000Z',
-  },
-  {
-    id: 'USR-OWNER-CALVEEN',
-    name: 'Calveen',
-    role: 'OWNER',
-    pin: '2222',
-    isActive: true,
-    canManageStock: true,
-    canUpdateOrderStatus: true,
-    createdBy: 'SYSTEM',
-    createdAt: '2026-01-01T00:00:00.000Z',
-    updatedAt: '2026-01-01T00:00:00.000Z',
-  },
-  {
-    id: 'USR-OWNER-PUTRA',
-    name: 'Putra',
-    role: 'OWNER',
-    pin: '3333',
-    isActive: true,
-    canManageStock: true,
-    canUpdateOrderStatus: true,
-    createdBy: 'SYSTEM',
-    createdAt: '2026-01-01T00:00:00.000Z',
-    updatedAt: '2026-01-01T00:00:00.000Z',
-  },
-];
+export const DEFAULT_OWNER_ACCOUNTS: KaosLabUserAccount[] = [];
 
 function randomToken(length = 4): string {
   const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';

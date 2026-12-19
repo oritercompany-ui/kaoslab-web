@@ -18,7 +18,13 @@ import type {
   Vendor,
 } from '../../types';
 
-export type DashboardTargetTab = 'DASHBOARD' | 'ORDER' | 'ORDERS' | 'ADMIN';
+export type DashboardTargetTab =
+  | 'DASHBOARD'
+  | 'ORDER'
+  | 'ORDERS'
+  | 'PROGRESS'
+  | 'ADMIN';
+
 export type AllowedOrderStatus = 'DRAFT' | 'NEW' | 'SUKSES' | 'CANCEL';
 export type StatusFilter = 'ALL' | AllowedOrderStatus;
 

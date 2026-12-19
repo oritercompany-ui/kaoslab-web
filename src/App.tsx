@@ -2,6 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import AuthScreen, { type AuthSession } from './screens/AuthScreen';
 import HomePageScreen, { type StaffLoginRole } from './screens/HomePageScreen';
 import OrderListScreen from './screens/OrderListScreen';
+import ProgreesScreen, {
+  type DtfProductionStageId,
+} from './screens/ProgressScreen';
 import SideBar, { type AdminSidebarSection } from './SideBar';
 import FloatingDock from './FloatingDock';
 import TopBar from './TopBar';
@@ -435,6 +438,27 @@ function KaosLabShell({
     [orders, handleUpdateOrder]
   );
 
+  const handleUpdateOrderStage = useCallback(
+    (orderId: string, nextStage: DtfProductionStageId) => {
+      const targetOrder = orders.find((item) => item.id === orderId);
+      if (!targetOrder) return;
+      const nextStatus =
+        nextStage === 'SELESAI'
+          ? 'SUKSES'
+          : targetOrder.status === 'SUKSES'
+            ? 'NEW'
+            : targetOrder.status;
+
+      handleUpdateOrder({
+        ...targetOrder,
+        status: nextStatus,
+        isDraft: nextStatus === 'DRAFT',
+        productionStage: nextStage,
+      } as OrderRecord);
+    },
+    [orders, handleUpdateOrder]
+  );
+
   const handleChangeCashExpensesWithAudit = useCallback(
     (
       nextOrUpdater:
@@ -565,8 +589,10 @@ function KaosLabShell({
     return [...draftOrderItems, ...orderItems];
   }, [draftOrderItems, orders]);
 
+  const isHomeActive = activeTab === 'DASHBOARD';
   const isCreateOrderActive = activeTab === 'ORDER';
   const isListOrderActive = activeTab === 'ORDERS';
+  const isProgressActive = activeTab === 'PROGRESS';
 
   return (
     <div
@@ -657,6 +683,16 @@ function KaosLabShell({
               brandName={AUDIT_BRAND_NAME}
             />
           </div>
+        )}
+
+        {activeTab === 'PROGRESS' && (
+          <ProgreesScreen
+            orders={orders}
+            onUpdateOrderStatus={handleUpdateOrderStatusQuick}
+            onUpdateOrderStage={handleUpdateOrderStage}
+            onSelectOrder={handleEditOrderFromList}
+            brandName={AUDIT_BRAND_NAME}
+          />
         )}
 
         {activeTab === 'ADMIN' && isOwner && (
@@ -794,16 +830,19 @@ function KaosLabShell({
       />
 
       <FloatingDock
-        isHomeActive={activeTab === 'DASHBOARD'}
+        isHomeActive={isHomeActive}
         isCreateOrderActive={isCreateOrderActive}
         isListOrderActive={isListOrderActive}
+        isProgressActive={isProgressActive}
         onNavigateHome={() => handleNavigateTab('DASHBOARD')}
         onNavigateCreateOrder={() => handleNavigateTab('ORDER')}
         onNavigateOrderList={() => handleNavigateTab('ORDERS')}
+        onNavigateProgress={() => handleNavigateTab('PROGRESS')}
       />
     </div>
   );
 }
+
 
 export default function App() {
   const [session, setSession] = useState<AuthSession | null>(null);
@@ -847,7 +886,7 @@ export default function App() {
   const lanClientRef = useRef<KaosLabLanSyncClient | null>(null);
   const isApplyingRemoteRef = useRef<boolean>(false);
   const lastPublishedSigRef = useRef<string>('');
-  const publishTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const publishTimerRef = useRef<number | null>(null);
   const deletedAccountIdsRef = useRef<Set<string>>(new Set());
 
   const withRemoteGuard = useCallback((fn: () => void) => {
@@ -986,13 +1025,9 @@ export default function App() {
     };
     setSession(normalizedSession);
     setPublicView('HOME');
-    lanClientRef.current?.updateConfig({
-      operatorName: normalizedSession.operatorName,
-    });
-    void webLocalStorageAdapter.setItem(
-      AUTH_SESSION_STORAGE_KEY,
-      JSON.stringify(normalizedSession)
-    );
+    void webLocalStorageAdapter
+      .setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(normalizedSession))
+      .catch(() => {});
   }, []);
 
   const handleLogout = useCallback(() => {
@@ -1032,9 +1067,9 @@ export default function App() {
         const remoteAccounts = snapshot.staffAccounts;
         if (Array.isArray(remoteAccounts)) {
           setUserAccounts((prev) => {
-            const filteredRemote = (remoteAccounts as unknown as KaosLabUserAccount[]).filter(
-              (acc) => !deletedAccountIdsRef.current.has(acc.id)
-            );
+            const filteredRemote = (
+              remoteAccounts as unknown as KaosLabUserAccount[]
+            ).filter((acc) => !deletedAccountIdsRef.current.has(acc.id));
             const merged = mergeStaffAccountsByLatest(
               prev as unknown as LanStaffAccount[],
               filteredRemote as unknown as LanStaffAccount[]
@@ -1194,7 +1229,9 @@ export default function App() {
     const snapshot = buildSnapshotPayload();
     const sig = JSON.stringify({
       o: (snapshot.orders ?? []).length,
-      u: (snapshot.staffAccounts ?? []).map((a) => `${a.id}:${a.isActive}:${a.pin}`),
+      u: (snapshot.staffAccounts ?? []).map(
+        (a) => `${a.id}:${a.isActive}:${a.pin}`
+      ),
       e: (snapshot.cashExpenses ?? []).length,
       d: (snapshot.debtsReceivables ?? []).length,
       p: (snapshot.products ?? []).length,
@@ -1237,7 +1274,8 @@ export default function App() {
 
   const handleForceReconnectLan = useCallback(
     (nextUrl?: string, enable?: boolean) => {
-      const targetUrl = (nextUrl ?? lanServerUrl).trim() || SUPABASE_PROJECT_URL;
+      const targetUrl =
+        (nextUrl ?? lanServerUrl).trim() || SUPABASE_PROJECT_URL;
       const shouldEnable = enable ?? lanEnabled;
       lanClientRef.current?.updateConfig({
         serverUrl: targetUrl,
@@ -1325,45 +1363,42 @@ export default function App() {
     []
   );
 
-  const handlePublicOrderCreated = useCallback(
-    (newOrder: OrderRecord) => {
-      const creatorName = getOrderCreatedBy(newOrder, 'Konsumen Web');
-      const stampedOrder: OrderRecord = {
-        ...newOrder,
-        createdBy: creatorName,
-        updatedAt: newOrder.updatedAt || new Date().toISOString(),
-      } as OrderRecord;
-      const normalizedStatus = normalizeAuditOrderStatus(
-        stampedOrder.status,
-        stampedOrder.isDraft
-      );
+  const handlePublicOrderCreated = useCallback((newOrder: OrderRecord) => {
+    const creatorName = getOrderCreatedBy(newOrder, 'Konsumen Web');
+    const stampedOrder: OrderRecord = {
+      ...newOrder,
+      createdBy: creatorName,
+      updatedAt: newOrder.updatedAt || new Date().toISOString(),
+    } as OrderRecord;
+    const normalizedStatus = normalizeAuditOrderStatus(
+      stampedOrder.status,
+      stampedOrder.isDraft
+    );
 
-      setOrders((prev) => {
-        const next = mergeOrdersByLatest(prev, [stampedOrder]);
-        void saveOrders(next).catch(() => {});
-        return next;
-      });
+    setOrders((prev) => {
+      const next = mergeOrdersByLatest(prev, [stampedOrder]);
+      void saveOrders(next).catch(() => {});
+      return next;
+    });
 
-      void appendAuditLogEntry({
-        brandName: AUDIT_BRAND_NAME,
-        module: 'ORDER',
-        action: 'ORDER_CREATED',
-        referenceId: stampedOrder.id,
-        title: `${stampedOrder.id} • ${
-          stampedOrder.customerName || 'Konsumen Umum'
-        }`,
-        detail: `Order konsumen via HomePage (${
-          stampedOrder.items?.length ?? 0
-        } item • ${stampedOrder.fulfillment?.type ?? 'PICKUP'})`,
-        amount: stampedOrder.totalSellPrice,
-        statusTag: normalizedStatus,
-        actorName: creatorName,
-      });
+    void appendAuditLogEntry({
+      brandName: AUDIT_BRAND_NAME,
+      module: 'ORDER',
+      action: 'ORDER_CREATED',
+      referenceId: stampedOrder.id,
+      title: `${stampedOrder.id} • ${
+        stampedOrder.customerName || 'Konsumen Umum'
+      }`,
+      detail: `Order konsumen via HomePage (${
+        stampedOrder.items?.length ?? 0
+      } item • ${stampedOrder.fulfillment?.type ?? 'PICKUP'})`,
+      amount: stampedOrder.totalSellPrice,
+      statusTag: normalizedStatus,
+      actorName: creatorName,
+    });
 
-      void lanClientRef.current?.publishOrderCreated(stampedOrder);
-    },
-    []
-  );
+    void lanClientRef.current?.publishOrderCreated(stampedOrder);
+  }, []);
 
   if (!isHydrated || !splashTimerDone) {
     return <SplashView />;
