@@ -1943,16 +1943,51 @@ export default function HomePageScreen({
         </div>
       </section>
 
-      {/* 6. KONTAK & FOOTER */}
+            {/* 6. KONTAK & FOOTER */}
       <footer
         id="contact-person"
         ref={contactRef}
-        className="w-full px-3 sm:px-8 lg:px-12 py-6 border-t border-slate-200 bg-white text-xs text-slate-600 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2"
+        className="w-full px-3 sm:px-8 lg:px-12 py-6 border-t border-slate-200 bg-white text-xs text-slate-600 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"
       >
-        <div>
-          <span className="font-extrabold text-slate-900">{brandName}</span> •
-          WhatsApp Admin: {cleanWaAdmin} • Instagram: @{cleanIgHandle}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
+          <span className="font-extrabold text-slate-900">{brandName}</span>
+          <span className="text-slate-300">•</span>
+
+          <a
+            href={`https://wa.me/${String(cleanWaAdmin || '').replace(/\D/g, '')}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold hover:bg-emerald-100 transition"
+            title={`Chat WhatsApp ${cleanWaAdmin}`}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              className="w-3.5 h-3.5 fill-current shrink-0"
+              aria-hidden="true"
+            >
+              <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2zm5.82 14.02c-.24.68-1.41 1.3-1.93 1.38-.5.08-1.13.11-1.82-.11-.42-.13-.96-.31-1.65-.61-2.9-1.25-4.79-4.18-4.94-4.37-.15-.19-1.18-1.57-1.18-3 0-1.43.75-2.13 1.01-2.42.27-.29.59-.36.79-.36.2 0 .4.01.57.01.18 0 .43-.07.67.51.24.58.83 2.02.9 2.17.07.15.12.32.02.52-.1.19-.15.32-.3.49-.15.17-.31.39-.45.52-.15.15-.3.31-.13.6.17.29.76 1.25 1.63 2.02 1.12 1 2.07 1.31 2.36 1.46.29.15.46.12.63-.07.17-.19.73-.85.92-1.14.19-.29.39-.24.65-.15.27.1 1.7.8 1.99.95.29.15.49.22.56.34.07.12.07.7-.17 1.38z" />
+            </svg>
+            <span>WA: {cleanWaAdmin}</span>
+          </a>
+
+          <a
+            href={`https://instagram.com/${String(cleanIgHandle || '').replace(/^@/, '').trim()}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-pink-50 text-pink-700 border border-pink-200 font-semibold hover:bg-pink-100 transition"
+            title={`Buka Instagram @${String(cleanIgHandle || '').replace(/^@/, '')}`}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              className="w-3.5 h-3.5 fill-current shrink-0"
+              aria-hidden="true"
+            >
+              <path d="M7.8 2h8.4C19.4 2 22 4.6 22 7.8v8.4a5.8 5.8 0 0 1-5.8 5.8H7.8C4.6 22 2 19.4 2 16.2V7.8A5.8 5.8 0 0 1 7.8 2zm-.2 2A3.6 3.6 0 0 0 4 7.6v8.8C4 18.39 5.61 20 7.6 20h8.8a3.6 3.6 0 0 0 3.6-3.6V7.6C20 5.61 18.39 4 16.4 4H7.6zm9.65 1.5a1.25 1.25 0 1 1 0 2.5 1.25 1.25 0 0 1 0-2.5zM12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10zm0 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6z" />
+            </svg>
+            <span>@{String(cleanIgHandle || '').replace(/^@/, '')}</span>
+          </a>
         </div>
+
         <div className="text-[11px] text-slate-400">
           Total item aktif: {totalOrderQty} pcs
         </div>
@@ -1960,3 +1995,4 @@ export default function HomePageScreen({
     </div>
   );
 }
+
