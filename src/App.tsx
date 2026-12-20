@@ -74,6 +74,8 @@ const DEFAULT_LAN_SERVER_URL = SUPABASE_PROJECT_URL;
 const DEFAULT_LAN_ROOM_ID = 'kaoslab-wifi';
 const SPLASH_DURATION_MS = 1100;
 const AUTH_SESSION_STORAGE_KEY = '@kaoslab:auth_session_v1';
+const DELETED_ACCOUNTS_STORAGE_KEY = '@kaoslab:deleted_account_ids_v1';
+const DELETED_ORDERS_STORAGE_KEY = '@kaoslab:deleted_order_ids_v1';
 const AUDIT_BRAND_NAME = 'KAOSLAB';
 
 const PND_ACCENT = {
@@ -117,6 +119,33 @@ const webLocalStorageAdapter = {
     }
   },
 };
+
+function readIdSetFromLocalStorage(key: string): Set<string> {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return new Set(parsed.filter((x): x is string => typeof x === 'string'));
+        }
+      }
+    }
+  } catch {
+    // Abaikan error baca storage
+  }
+  return new Set<string>();
+}
+
+function writeIdSetToLocalStorage(key: string, ids: Set<string>): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(key, JSON.stringify(Array.from(ids)));
+    }
+  } catch {
+    // Abaikan error tulis storage
+  }
+}
 
 function resolveCleanOperatorName(rawName?: string): string {
   const cleaned = String(rawName ?? '').trim();
@@ -187,6 +216,8 @@ interface KaosLabShellProps {
   setStocks: React.Dispatch<React.SetStateAction<StockItem[]>>;
   orders: OrderRecord[];
   setOrders: React.Dispatch<React.SetStateAction<OrderRecord[]>>;
+  onDeleteOrderPermanent: (orderId: string) => void;
+  onMarkOrderActive: (orderId: string) => void;
   cashExpenses: CashExpenseRecord[];
   onChangeCashExpenses: (
     next:
@@ -230,6 +261,8 @@ function KaosLabShell({
   setStocks,
   orders,
   setOrders,
+  onDeleteOrderPermanent,
+  onMarkOrderActive,
   cashExpenses,
   onChangeCashExpenses,
   debtsReceivables,
@@ -307,6 +340,7 @@ function KaosLabShell({
 
   const handleOrderCreated = useCallback(
     (newOrder: OrderRecord) => {
+      onMarkOrderActive(newOrder.id);
       const creatorName = getOrderCreatedBy(newOrder, operatorName);
       const stampedOrder: OrderRecord = {
         ...newOrder,
@@ -342,11 +376,12 @@ function KaosLabShell({
 
       void lanClientRef.current?.publishOrderCreated(stampedOrder);
     },
-    [setOrders, lanClientRef, operatorName]
+    [setOrders, lanClientRef, operatorName, onMarkOrderActive]
   );
 
   const handleUpdateOrder = useCallback(
     (updated: OrderRecord) => {
+      onMarkOrderActive(updated.id);
       const creatorName = getOrderCreatedBy(updated, operatorName);
       const stampedOrder: OrderRecord = {
         ...updated,
@@ -392,12 +427,13 @@ function KaosLabShell({
       setEditingOrder(null);
       void lanClientRef.current?.publishOrderUpdated(stampedOrder);
     },
-    [orders, setOrders, lanClientRef, operatorName]
+    [orders, setOrders, lanClientRef, operatorName, onMarkOrderActive]
   );
 
   const handleDeleteOrder = useCallback(
     (orderId: string) => {
       const targetOrder = orders.find((item) => item.id === orderId);
+      onDeleteOrderPermanent(orderId);
 
       setOrders((prev) => {
         const next = prev.filter((item) => item.id !== orderId);
@@ -422,7 +458,7 @@ function KaosLabShell({
       setEditingOrder((prev) => (prev?.id === orderId ? null : prev));
       void lanClientRef.current?.publishOrderDeleted(orderId);
     },
-    [orders, setOrders, lanClientRef, operatorName]
+    [orders, setOrders, lanClientRef, operatorName, onDeleteOrderPermanent]
   );
 
   const handleUpdateOrderStatusQuick = useCallback(
@@ -843,7 +879,6 @@ function KaosLabShell({
   );
 }
 
-
 export default function App() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [publicView, setPublicView] = useState<'HOME' | 'LOGIN'>('HOME');
@@ -887,7 +922,12 @@ export default function App() {
   const isApplyingRemoteRef = useRef<boolean>(false);
   const lastPublishedSigRef = useRef<string>('');
   const publishTimerRef = useRef<number | null>(null);
-  const deletedAccountIdsRef = useRef<Set<string>>(new Set());
+  const deletedAccountIdsRef = useRef<Set<string>>(
+    readIdSetFromLocalStorage(DELETED_ACCOUNTS_STORAGE_KEY)
+  );
+  const deletedOrderIdsRef = useRef<Set<string>>(
+    readIdSetFromLocalStorage(DELETED_ORDERS_STORAGE_KEY)
+  );
 
   const withRemoteGuard = useCallback((fn: () => void) => {
     isApplyingRemoteRef.current = true;
@@ -898,6 +938,22 @@ export default function App() {
         isApplyingRemoteRef.current = false;
       }, 0);
     }
+  }, []);
+
+  const handleDeleteOrderPermanent = useCallback((orderId: string) => {
+    deletedOrderIdsRef.current.add(orderId);
+    writeIdSetToLocalStorage(
+      DELETED_ORDERS_STORAGE_KEY,
+      deletedOrderIdsRef.current
+    );
+  }, []);
+
+  const handleMarkOrderActive = useCallback((orderId: string) => {
+    deletedOrderIdsRef.current.delete(orderId);
+    writeIdSetToLocalStorage(
+      DELETED_ORDERS_STORAGE_KEY,
+      deletedOrderIdsRef.current
+    );
   }, []);
 
   const actorRole: KaosLabRole = useMemo(() => {
@@ -973,9 +1029,17 @@ export default function App() {
           }
         }
 
-        if (Array.isArray(saved.orders)) setOrders(saved.orders);
+        if (Array.isArray(saved.orders)) {
+          const filteredOrders = saved.orders.filter(
+            (ord) => !deletedOrderIdsRef.current.has(ord.id)
+          );
+          setOrders(filteredOrders);
+        }
         if (Array.isArray(saved.userAccounts)) {
-          setUserAccounts(saved.userAccounts);
+          const filteredAccounts = saved.userAccounts.filter(
+            (acc) => !deletedAccountIdsRef.current.has(acc.id)
+          );
+          setUserAccounts(filteredAccounts);
         }
         if (Array.isArray(saved.cashExpenses)) {
           setCashExpenses(saved.cashExpenses);
@@ -1055,10 +1119,27 @@ export default function App() {
   const applyRemoteSnapshot = useCallback(
     (snapshot: KaosLabLanSnapshot, actor?: string) => {
       withRemoteGuard(() => {
+        if (Array.isArray(snapshot.deletedOrderIds)) {
+          for (const id of snapshot.deletedOrderIds) {
+            if (id) deletedOrderIdsRef.current.add(id);
+          }
+          writeIdSetToLocalStorage(
+            DELETED_ORDERS_STORAGE_KEY,
+            deletedOrderIdsRef.current
+          );
+        }
+
         if (Array.isArray(snapshot.orders)) {
-          const remoteOrders = snapshot.orders ?? [];
+          const remoteOrders = (snapshot.orders ?? []).filter(
+            (ord) => !deletedOrderIdsRef.current.has(ord.id)
+          );
           setOrders((prev) => {
-            const merged = mergeOrdersByLatest(prev, remoteOrders);
+            const cleanPrev = prev.filter(
+              (ord) => !deletedOrderIdsRef.current.has(ord.id)
+            );
+            const merged = mergeOrdersByLatest(cleanPrev, remoteOrders).filter(
+              (ord) => !deletedOrderIdsRef.current.has(ord.id)
+            );
             void saveOrders(merged).catch(() => {});
             return merged;
           });
@@ -1138,8 +1219,12 @@ export default function App() {
     return {
       updatedAt: new Date().toISOString(),
       updatedBy: cur.operatorName,
-      orders: cur.orders,
-      staffAccounts: cur.staffAccounts as unknown as LanStaffAccount[],
+      orders: cur.orders.filter((ord) => !deletedOrderIdsRef.current.has(ord.id)),
+      deletedOrderIds: Array.from(deletedOrderIdsRef.current),
+      staffAccounts: (
+        cur.staffAccounts as unknown as LanStaffAccount[]
+      ).filter((acc) => !deletedAccountIdsRef.current.has(acc.id)),
+      deletedAccountIds: Array.from(deletedAccountIdsRef.current),
       cashExpenses: cur.cashExpenses,
       debtsReceivables: cur.debtsReceivables,
       products: cur.products,
@@ -1171,9 +1256,12 @@ export default function App() {
           applyRemoteSnapshot(snapshot, snapshot.updatedBy);
         },
         onOrderCreatedRemote: (order, actor) => {
+          if (deletedOrderIdsRef.current.has(order.id)) return;
           withRemoteGuard(() => {
             setOrders((prev) => {
-              const merged = mergeOrdersByLatest(prev, [order]);
+              const merged = mergeOrdersByLatest(prev, [order]).filter(
+                (item) => !deletedOrderIdsRef.current.has(item.id)
+              );
               void saveOrders(merged).catch(() => {});
               return merged;
             });
@@ -1181,9 +1269,12 @@ export default function App() {
           });
         },
         onOrderUpdatedRemote: (order, actor) => {
+          if (deletedOrderIdsRef.current.has(order.id)) return;
           withRemoteGuard(() => {
             setOrders((prev) => {
-              const merged = mergeOrdersByLatest(prev, [order]);
+              const merged = mergeOrdersByLatest(prev, [order]).filter(
+                (item) => !deletedOrderIdsRef.current.has(item.id)
+              );
               void saveOrders(merged).catch(() => {});
               return merged;
             });
@@ -1191,6 +1282,11 @@ export default function App() {
           });
         },
         onOrderDeletedRemote: (orderId, actor) => {
+          deletedOrderIdsRef.current.add(orderId);
+          writeIdSetToLocalStorage(
+            DELETED_ORDERS_STORAGE_KEY,
+            deletedOrderIdsRef.current
+          );
           withRemoteGuard(() => {
             setOrders((prev) => {
               const next = prev.filter((item) => item.id !== orderId);
@@ -1228,10 +1324,12 @@ export default function App() {
 
     const snapshot = buildSnapshotPayload();
     const sig = JSON.stringify({
-      o: (snapshot.orders ?? []).length,
+      o: (snapshot.orders ?? []).map((ord) => `${ord.id}:${ord.updatedAt ?? ''}`),
+      delO: snapshot.deletedOrderIds ?? [],
       u: (snapshot.staffAccounts ?? []).map(
-        (a) => `${a.id}:${a.isActive}:${a.pin}`
+        (a) => `${a.id}:${a.isActive}:${a.pin}:${a.name}`
       ),
+      delU: snapshot.deletedAccountIds ?? [],
       e: (snapshot.cashExpenses ?? []).length,
       d: (snapshot.debtsReceivables ?? []).length,
       p: (snapshot.products ?? []).length,
@@ -1316,11 +1414,19 @@ export default function App() {
           deletedAccountIdsRef.current.delete(addedItem.id);
         }
 
+        writeIdSetToLocalStorage(
+          DELETED_ACCOUNTS_STORAGE_KEY,
+          deletedAccountIdsRef.current
+        );
+
         const next = rawNext.filter(
           (item) => !deletedAccountIdsRef.current.has(item.id)
         );
         saveKaosLabAccountsToStorage(next);
         void saveUserAccounts(next).catch(() => {});
+        void lanClientRef.current?.publishStaffAccounts(
+          next as unknown as LanStaffAccount[]
+        );
         return next;
       });
     },
@@ -1363,42 +1469,46 @@ export default function App() {
     []
   );
 
-  const handlePublicOrderCreated = useCallback((newOrder: OrderRecord) => {
-    const creatorName = getOrderCreatedBy(newOrder, 'Konsumen Web');
-    const stampedOrder: OrderRecord = {
-      ...newOrder,
-      createdBy: creatorName,
-      updatedAt: newOrder.updatedAt || new Date().toISOString(),
-    } as OrderRecord;
-    const normalizedStatus = normalizeAuditOrderStatus(
-      stampedOrder.status,
-      stampedOrder.isDraft
-    );
+  const handlePublicOrderCreated = useCallback(
+    (newOrder: OrderRecord) => {
+      handleMarkOrderActive(newOrder.id);
+      const creatorName = getOrderCreatedBy(newOrder, 'Konsumen Web');
+      const stampedOrder: OrderRecord = {
+        ...newOrder,
+        createdBy: creatorName,
+        updatedAt: newOrder.updatedAt || new Date().toISOString(),
+      } as OrderRecord;
+      const normalizedStatus = normalizeAuditOrderStatus(
+        stampedOrder.status,
+        stampedOrder.isDraft
+      );
 
-    setOrders((prev) => {
-      const next = mergeOrdersByLatest(prev, [stampedOrder]);
-      void saveOrders(next).catch(() => {});
-      return next;
-    });
+      setOrders((prev) => {
+        const next = mergeOrdersByLatest(prev, [stampedOrder]);
+        void saveOrders(next).catch(() => {});
+        return next;
+      });
 
-    void appendAuditLogEntry({
-      brandName: AUDIT_BRAND_NAME,
-      module: 'ORDER',
-      action: 'ORDER_CREATED',
-      referenceId: stampedOrder.id,
-      title: `${stampedOrder.id} • ${
-        stampedOrder.customerName || 'Konsumen Umum'
-      }`,
-      detail: `Order konsumen via HomePage (${
-        stampedOrder.items?.length ?? 0
-      } item • ${stampedOrder.fulfillment?.type ?? 'PICKUP'})`,
-      amount: stampedOrder.totalSellPrice,
-      statusTag: normalizedStatus,
-      actorName: creatorName,
-    });
+      void appendAuditLogEntry({
+        brandName: AUDIT_BRAND_NAME,
+        module: 'ORDER',
+        action: 'ORDER_CREATED',
+        referenceId: stampedOrder.id,
+        title: `${stampedOrder.id} • ${
+          stampedOrder.customerName || 'Konsumen Umum'
+        }`,
+        detail: `Order konsumen via HomePage (${
+          stampedOrder.items?.length ?? 0
+        } item • ${stampedOrder.fulfillment?.type ?? 'PICKUP'})`,
+        amount: stampedOrder.totalSellPrice,
+        statusTag: normalizedStatus,
+        actorName: creatorName,
+      });
 
-    void lanClientRef.current?.publishOrderCreated(stampedOrder);
-  }, []);
+      void lanClientRef.current?.publishOrderCreated(stampedOrder);
+    },
+    [handleMarkOrderActive]
+  );
 
   if (!isHydrated || !splashTimerDone) {
     return <SplashView />;
@@ -1464,8 +1574,11 @@ export default function App() {
             operatorName={operatorName}
             onOrderCreated={handlePublicOrderCreated}
             onUpdateOrder={(updated) => {
+              handleMarkOrderActive(updated.id);
               setOrders((prev) => {
-                const next = mergeOrdersByLatest(prev, [updated]);
+                const next = mergeOrdersByLatest(prev, [updated]).filter(
+                  (ord) => !deletedOrderIdsRef.current.has(ord.id)
+                );
                 void saveOrders(next).catch(() => {});
                 return next;
               });
@@ -1501,6 +1614,8 @@ export default function App() {
       setStocks={setStocks}
       orders={orders}
       setOrders={setOrders}
+      onDeleteOrderPermanent={handleDeleteOrderPermanent}
+      onMarkOrderActive={handleMarkOrderActive}
       cashExpenses={cashExpenses}
       onChangeCashExpenses={handleChangeCashExpenses}
       debtsReceivables={debtsReceivables}

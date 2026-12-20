@@ -48,26 +48,25 @@ export default function StaffAccountManager({
   const [pinResetDrafts, setPinResetDrafts] = useState<Record<string, string>>(
     {}
   );
-  const [deletedIds, setDeletedIds] = useState<string[]>([]);
 
-  const visibleAccounts = useMemo(
-    () => accounts.filter((u) => !deletedIds.includes(u.id)),
-    [accounts, deletedIds]
+  const safeAccounts = useMemo(
+    () => (Array.isArray(accounts) ? accounts : []),
+    [accounts]
   );
 
   const staffAccounts = useMemo(
-    () => visibleAccounts.filter((u) => u.role === 'STAFF'),
-    [visibleAccounts]
+    () => safeAccounts.filter((u) => u.role === 'STAFF'),
+    [safeAccounts]
   );
 
   const ownerAccounts = useMemo(
-    () => visibleAccounts.filter((u) => u.role === 'OWNER'),
-    [visibleAccounts]
+    () => safeAccounts.filter((u) => u.role === 'OWNER'),
+    [safeAccounts]
   );
 
   const activeAccountCount = useMemo(
-    () => visibleAccounts.filter((u) => u.isActive).length,
-    [visibleAccounts]
+    () => safeAccounts.filter((u) => u.isActive).length,
+    [safeAccounts]
   );
 
   const commitAccounts = (next: KaosLabUserAccount[]) => {
@@ -123,7 +122,7 @@ export default function StaffAccountManager({
       return;
     }
 
-    const duplicate = visibleAccounts.some(
+    const duplicate = safeAccounts.some(
       (u) => u.name.trim().toLowerCase() === trimmedName.toLowerCase()
     );
     if (duplicate) {
@@ -137,7 +136,7 @@ export default function StaffAccountManager({
       const ownerResult = createOwnerAccountByOwner({
         actorRole,
         actorName,
-        existingAccounts: visibleAccounts,
+        existingAccounts: safeAccounts,
         ownerName: trimmedName,
         pin: cleanPin,
       });
@@ -160,7 +159,7 @@ export default function StaffAccountManager({
     const staffResult = createStaffAccountByOwner({
       actorRole,
       actorName,
-      existingAccounts: visibleAccounts,
+      existingAccounts: safeAccounts,
       staffName: trimmedName,
       pin: cleanPin,
       canManageStock,
@@ -183,12 +182,12 @@ export default function StaffAccountManager({
   const handleToggleActive = (targetUser: KaosLabUserAccount) => {
     const result = toggleStaffActiveByOwner({
       actorRole,
-      accounts: visibleAccounts,
+      accounts: safeAccounts,
       targetUserId: targetUser.id,
     });
     if (result.ok === false) {
       commitAccounts(
-        visibleAccounts.map((u) =>
+        safeAccounts.map((u) =>
           u.id === targetUser.id
             ? { ...u, isActive: !u.isActive, updatedAt: new Date().toISOString() }
             : u
@@ -203,7 +202,7 @@ export default function StaffAccountManager({
     const nextPin = (pinResetDrafts[targetUserId] ?? '').trim();
     const result = resetStaffPinByOwner({
       actorRole,
-      accounts: visibleAccounts,
+      accounts: safeAccounts,
       targetUserId,
       newPin: nextPin,
     });
@@ -221,18 +220,18 @@ export default function StaffAccountManager({
   };
 
   const handleDeleteAccount = (target: KaosLabUserAccount) => {
-    setDeletedIds((prev) =>
-      prev.includes(target.id) ? prev : [...prev, target.id]
-    );
-
-    const filtered = visibleAccounts.filter((u) => u.id !== target.id);
     const result = deleteStaffAccountByOwner({
       actorRole,
-      accounts: visibleAccounts,
+      accounts: safeAccounts,
       targetUserId: target.id,
     });
 
-    commitAccounts(result.ok ? result.accounts : filtered);
+    if (result.ok === false) {
+      window.alert(`Gagal Menghapus Akun: ${result.reason}`);
+      return;
+    }
+
+    commitAccounts(result.accounts);
   };
 
   const renderAccountCard = (acc: KaosLabUserAccount, isOwnerCard: boolean) => {

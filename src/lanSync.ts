@@ -50,7 +50,9 @@ export interface LanStaffAccount {
 export interface KaosLabLanSnapshot {
   roomId?: string;
   orders?: OrderRecord[];
+  deletedOrderIds?: string[];
   staffAccounts?: LanStaffAccount[];
+  deletedAccountIds?: string[];
   cashExpenses?: CashExpenseRecord[];
   debtsReceivables?: DebtReceivableRecord[];
   products?: Product[];
@@ -419,13 +421,17 @@ export class KaosLabLanSyncClient {
       }>;
 
       const activeOrders: OrderRecord[] = [];
+      const deletedOrderIds: string[] = [];
       let latestActor = '';
 
       for (const row of orderRows) {
         if (row.is_deleted) {
-          if (row.id && !this.notifiedDeletedOrderIds.has(row.id)) {
-            this.notifiedDeletedOrderIds.add(row.id);
-            this.callbacks.onOrderDeletedRemote?.(row.id, row.updated_by);
+          if (row.id) {
+            deletedOrderIds.push(row.id);
+            if (!this.notifiedDeletedOrderIds.has(row.id)) {
+              this.notifiedDeletedOrderIds.add(row.id);
+              this.callbacks.onOrderDeletedRemote?.(row.id, row.updated_by);
+            }
           }
           continue;
         }
@@ -447,6 +453,7 @@ export class KaosLabLanSyncClient {
       const snapshot: KaosLabLanSnapshot = {
         roomId,
         orders: activeOrders,
+        deletedOrderIds,
         staffAccounts: roomState?.staff_accounts ?? [],
         cashExpenses: roomState?.cash_expenses ?? [],
         debtsReceivables: roomState?.debts_receivables ?? [],
@@ -569,14 +576,20 @@ export class KaosLabLanSyncClient {
   private async sendOrderDelete(orderId: string): Promise<void> {
     if (!this.config.enabled || !this.hasValidKey() || !orderId) return;
     const baseUrl = resolveSupabaseUrl(this.config.serverUrl);
+    const roomId = this.getRoomId();
     const nowIso = new Date().toISOString();
+    this.notifiedDeletedOrderIds.add(orderId);
 
     await fetchWithTimeout(
-      `${baseUrl}/rest/v1/kaoslab_orders?id=eq.${encodeURIComponent(orderId)}`,
+      `${baseUrl}/rest/v1/kaoslab_orders?on_conflict=id`,
       {
-        method: 'PATCH',
-        headers: this.getHeaders({ Prefer: 'return=minimal' }),
+        method: 'POST',
+        headers: this.getHeaders({
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        }),
         body: JSON.stringify({
+          id: orderId,
+          room_id: roomId,
           is_deleted: true,
           updated_by: this.config.operatorName,
           updated_at: nowIso,
@@ -623,8 +636,13 @@ export class KaosLabLanSyncClient {
     }
 
     try {
-      if (Array.isArray(snapshot.orders) && snapshot.orders.length > 0) {
-        const rows = snapshot.orders.map((ord) => ({
+      const deletedSet = new Set(snapshot.deletedOrderIds ?? []);
+      const activeOrders = (snapshot.orders ?? []).filter(
+        (ord) => ord?.id && !deletedSet.has(ord.id)
+      );
+
+      if (activeOrders.length > 0) {
+        const rows = activeOrders.map((ord) => ({
           id: ord.id,
           room_id: roomId,
           customer_name: ord.customerName || 'Konsumen',
@@ -642,6 +660,27 @@ export class KaosLabLanSyncClient {
               Prefer: 'resolution=merge-duplicates,return=minimal',
             }),
             body: JSON.stringify(rows),
+          },
+          REQUEST_TIMEOUT_MS
+        );
+      }
+
+      if (deletedSet.size > 0) {
+        const deletedRows = Array.from(deletedSet).map((id) => ({
+          id,
+          room_id: roomId,
+          is_deleted: true,
+          updated_by: actor,
+          updated_at: nowIso,
+        }));
+        await fetchWithTimeout(
+          `${baseUrl}/rest/v1/kaoslab_orders?on_conflict=id`,
+          {
+            method: 'POST',
+            headers: this.getHeaders({
+              Prefer: 'resolution=merge-duplicates,return=minimal',
+            }),
+            body: JSON.stringify(deletedRows),
           },
           REQUEST_TIMEOUT_MS
         );
@@ -683,6 +722,7 @@ export class KaosLabLanSyncClient {
   }
 
   public async publishOrderCreated(order: OrderRecord): Promise<void> {
+    this.notifiedDeletedOrderIds.delete(order.id);
     try {
       await this.sendOrderUpsert(order, false);
     } catch {
@@ -691,6 +731,7 @@ export class KaosLabLanSyncClient {
   }
 
   public async publishOrderUpdated(order: OrderRecord): Promise<void> {
+    this.notifiedDeletedOrderIds.delete(order.id);
     try {
       await this.sendOrderUpsert(order, false);
     } catch {
