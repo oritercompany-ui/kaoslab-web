@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   canStartProduction,
   formatRupiah,
@@ -15,7 +15,6 @@ import type { OrderRecord, OrderStatus } from '../../types';
 
 export type OrderStatusValue = OrderStatus;
 export type OrderListFilter = 'ALL' | OrderStatusValue;
-
 
 export interface OrderListScreenProps {
   orders: OrderRecord[];
@@ -193,7 +192,7 @@ function getOrderQty(order: OrderRecord): number {
     .shirtBlocks;
   return (blocks ?? []).reduce((sum, blk) => {
     const blkQty = Object.values(blk.sizeQuantities ?? {}).reduce(
-      (s, v) => s + (typeof v === 'number' && v > 0 ? v : 0),
+      (s, v) => (typeof v === 'number' && v > 0 ? s + v : s),
       0
     );
     return sum + blkQty;
@@ -262,6 +261,23 @@ export default function OrderListScreen({
     () => (Array.isArray(orders) ? orders : []),
     [orders]
   );
+
+  useEffect(() => {
+    setLocalStatusOverrides((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const ord of safeOrders) {
+        if (
+          next[ord.id] &&
+          normalizeStatus(ord.status, ord.isDraft) === next[ord.id]
+        ) {
+          delete next[ord.id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [safeOrders]);
 
   const resolvedOrders = useMemo(
     () =>
@@ -336,28 +352,27 @@ export default function OrderListScreen({
   );
 
   const runExport = useCallback(
-  async (params: {
-    key: string;
-    errorTitle: string;
-    dialogTitle: string;
-    action: () => Promise<ExportResult>;
-  }) => {
-    if (busyKey) return;
-    setBusyKey(params.key);
-    try {
-      const res = await params.action();
-      if (res.ok === false) {
-        window.alert(`${params.errorTitle}: ${res.reason}`);
-        return;
+    async (params: {
+      key: string;
+      errorTitle: string;
+      dialogTitle: string;
+      action: () => Promise<ExportResult>;
+    }) => {
+      if (busyKey) return;
+      setBusyKey(params.key);
+      try {
+        const res = await params.action();
+        if (res.ok === false) {
+          window.alert(`${params.errorTitle}: ${res.reason}`);
+          return;
+        }
+        window.alert(`Berhasil Diekspor\n${params.dialogTitle}: ${res.uri}`);
+      } finally {
+        setBusyKey(null);
       }
-      window.alert(`Berhasil Diekspor\n${params.dialogTitle}: ${res.uri}`);
-    } finally {
-      setBusyKey(null);
-    }
-  },
-  [busyKey]
-);
-
+    },
+    [busyKey]
+  );
 
   const handleExportAllPdf = useCallback(
     () =>
@@ -415,29 +430,29 @@ export default function OrderListScreen({
     [runExport]
   );
 
- const handleSendWaCustomer = useCallback(
-  async (order: OrderRecord) => {
-    if (!order.customerPhone) {
-      window.alert(
-        `Nomor WA Belum Diisi: Order ${order.id} belum memiliki nomor WhatsApp konsumen.`
-      );
-      return;
-    }
-    const res = await sendOrderToCustomerWhatsApp({
-      rawPhone: order.customerPhone,
-      order,
-      brandName,
-    });
-    if (!res.ok) {
-      window.alert(
-        `Gagal Membuka WhatsApp: ${
-          res.reason || 'Periksa kembali nomor WhatsApp konsumen.'
-        }`
-      );
-    }
-  },
-  [brandName]
-);
+  const handleSendWaCustomer = useCallback(
+    async (order: OrderRecord) => {
+      if (!order.customerPhone) {
+        window.alert(
+          `Nomor WA Belum Diisi: Order ${order.id} belum memiliki nomor WhatsApp konsumen.`
+        );
+        return;
+      }
+      const res = await sendOrderToCustomerWhatsApp({
+        rawPhone: order.customerPhone,
+        order,
+        brandName,
+      });
+      if (!res.ok) {
+        window.alert(
+          `Gagal Membuka WhatsApp: ${
+            res.reason || 'Periksa kembali nomor WhatsApp konsumen.'
+          }`
+        );
+      }
+    },
+    [brandName]
+  );
 
   const handleStatusButtonPress = useCallback(
     (
@@ -464,15 +479,21 @@ export default function OrderListScreen({
 
   const handleConfirmDelete = useCallback(
     (order: OrderRecord) => {
-      if (!onDeleteOrder) return;
+      if (!onDeleteOrder || !order?.id) return;
       const confirmed = window.confirm(
         `Yakin ingin menghapus order ${order.id} (${
           order.customerName || 'Konsumen Umum'
         })?`
       );
-      if (confirmed) {
-        onDeleteOrder(order.id);
-      }
+      if (!confirmed) return;
+
+      setLocalStatusOverrides((prev) => {
+        if (!(order.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[order.id];
+        return next;
+      });
+      onDeleteOrder(order.id);
     },
     [onDeleteOrder]
   );
@@ -704,9 +725,6 @@ export default function OrderListScreen({
                 pickStr(extOrder.payment, ['deadlineDate']) ||
                 pickStr(extOrder.fulfillment, ['date', 'deadline', 'dueDate']) ||
                 pickStr(extOrder, ['deadline', 'dueDate']);
-              const notesOrAddress =
-                pickStr(extOrder, ['notes', 'note']) ||
-                pickStr(extOrder.fulfillment, ['address']);
               const displayDate =
                 pickStr(extOrder, ['orderDate']) ||
                 pickStr(order, ['createdAt']).slice(0, 10) ||
@@ -973,29 +991,18 @@ export default function OrderListScreen({
                               >
                                 DTF: {dtfText}
                               </span>
-                              {itemPrice > 0 && (
-                                <span
-                                  className="text-[11px] font-bold shrink-0"
-                                  style={{ color: PALETTE.navy }}
-                                >
-                                  {formatRupiah(itemPrice)}
-                                </span>
-                              )}
+                              <span
+                                className="text-[11px] font-bold shrink-0"
+                                style={{ color: PALETTE.navy }}
+                              >
+                                {formatRupiah(itemPrice)}
+                              </span>
                             </div>
                           </div>
                         );
                       })}
                     </div>
                   )}
-
-                  {notesOrAddress ? (
-                    <div
-                      className="text-xs leading-relaxed"
-                      style={{ color: PALETTE.navyMuted }}
-                    >
-                      📍 {notesOrAddress}
-                    </div>
-                  ) : null}
 
                   {/* RINGKASAN PEMBAYARAN */}
                   <div
