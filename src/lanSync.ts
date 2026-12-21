@@ -576,20 +576,15 @@ export class KaosLabLanSyncClient {
   private async sendOrderDelete(orderId: string): Promise<void> {
     if (!this.config.enabled || !this.hasValidKey() || !orderId) return;
     const baseUrl = resolveSupabaseUrl(this.config.serverUrl);
-    const roomId = this.getRoomId();
     const nowIso = new Date().toISOString();
     this.notifiedDeletedOrderIds.add(orderId);
 
     await fetchWithTimeout(
-      `${baseUrl}/rest/v1/kaoslab_orders?on_conflict=id`,
+      `${baseUrl}/rest/v1/kaoslab_orders?id=eq.${encodeURIComponent(orderId)}`,
       {
-        method: 'POST',
-        headers: this.getHeaders({
-          Prefer: 'resolution=merge-duplicates,return=minimal',
-        }),
+        method: 'PATCH',
+        headers: this.getHeaders({ Prefer: 'return=minimal' }),
         body: JSON.stringify({
-          id: orderId,
-          room_id: roomId,
           is_deleted: true,
           updated_by: this.config.operatorName,
           updated_at: nowIso,
@@ -666,24 +661,9 @@ export class KaosLabLanSyncClient {
       }
 
       if (deletedSet.size > 0) {
-        const deletedRows = Array.from(deletedSet).map((id) => ({
-          id,
-          room_id: roomId,
-          is_deleted: true,
-          updated_by: actor,
-          updated_at: nowIso,
-        }));
-        await fetchWithTimeout(
-          `${baseUrl}/rest/v1/kaoslab_orders?on_conflict=id`,
-          {
-            method: 'POST',
-            headers: this.getHeaders({
-              Prefer: 'resolution=merge-duplicates,return=minimal',
-            }),
-            body: JSON.stringify(deletedRows),
-          },
-          REQUEST_TIMEOUT_MS
-        );
+        for (const id of deletedSet) {
+          await this.sendOrderDelete(id);
+        }
       }
 
       await this.sendRoomPatch(roomFields, actor, nowIso);

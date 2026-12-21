@@ -1028,7 +1028,6 @@ export default function App() {
             // Abaikan sesi rusak
           }
         }
-
         if (Array.isArray(saved.orders)) {
           const filteredOrders = saved.orders.filter(
             (ord) => !deletedOrderIdsRef.current.has(ord.id)
@@ -1209,6 +1208,11 @@ export default function App() {
         if (actor) {
           setLastRemoteActor(actor);
         }
+
+        if (publishTimerRef.current) {
+          window.clearTimeout(publishTimerRef.current);
+          publishTimerRef.current = null;
+        }
       });
     },
     [withRemoteGuard]
@@ -1340,15 +1344,16 @@ export default function App() {
     });
 
     if (sig === lastPublishedSigRef.current) return;
-    lastPublishedSigRef.current = sig;
 
     if (publishTimerRef.current) {
       window.clearTimeout(publishTimerRef.current);
     }
 
     publishTimerRef.current = window.setTimeout(() => {
+      if (isApplyingRemoteRef.current) return;
+      lastPublishedSigRef.current = sig;
       void lanClientRef.current?.publishFullSnapshot(buildSnapshotPayload());
-    }, 600);
+    }, 650);
 
     return () => {
       if (publishTimerRef.current) {
@@ -1389,7 +1394,14 @@ export default function App() {
   );
 
   const handleManualLanSync = useCallback(() => {
-    void lanClientRef.current?.publishFullSnapshot(buildSnapshotPayload());
+    const client = lanClientRef.current;
+    if (!client) return;
+    void (async () => {
+      const pulled = await client.pullSnapshotHttp({ silentOnError: false });
+      if (!pulled) {
+        await client.publishFullSnapshot(buildSnapshotPayload());
+      }
+    })();
   }, [buildSnapshotPayload]);
 
   const handleChangeUserAccounts = useCallback(
