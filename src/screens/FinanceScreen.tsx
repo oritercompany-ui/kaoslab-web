@@ -19,6 +19,7 @@ import {
 import { exportFinancePdf } from './financeExportPdf';
 import { exportFinanceCsv } from './financeExportCsv';
 import {
+  deleteCashExpenseFromSupabase,
   fetchFinanceTablesFromSupabase,
   upsertCashExpenseToSupabase,
   upsertDebtReceivableToSupabase,
@@ -217,6 +218,7 @@ export default function FinanceScreen({
 
   const receiptFileInputRef = useRef<HTMLInputElement | null>(null);
   const physicalFileInputRef = useRef<HTMLInputElement | null>(null);
+  const deletedExpenseIdsRef = useRef<Set<string>>(new Set());
 
   const expenses = externalExpenses ?? internalExpenses;
   const setExpenses = externalSetExpenses ?? setInternalExpenses;
@@ -243,7 +245,10 @@ export default function FinanceScreen({
           config: supabaseConfig,
         });
         if (!active || !remote) return;
-        setExpenses(remote.expenses);
+        const filteredExpenses = remote.expenses.filter(
+          (item) => !deletedExpenseIdsRef.current.has(item.id)
+        );
+        setExpenses(filteredExpenses);
         setDebts(remote.debts);
       } catch {
         // Biarkan fallback state lokal tetap berjalan bila sinkronisasi awal gagal
@@ -364,12 +369,23 @@ export default function FinanceScreen({
       );
       if (!confirmed) return;
 
+      deletedExpenseIdsRef.current.add(exp.id);
       setExpenses((prev) => prev.filter((item) => item.id !== exp.id));
       if (editingExpenseId === exp.id) {
         resetExpenseForm();
       }
+
+      void deleteCashExpenseFromSupabase({
+        id: exp.id,
+        brandName,
+        config: supabaseConfig,
+      }).then((ok) => {
+        if (!ok) {
+          deletedExpenseIdsRef.current.delete(exp.id);
+        }
+      });
     },
-    [setExpenses, editingExpenseId, resetExpenseForm]
+    [setExpenses, editingExpenseId, resetExpenseForm, brandName, supabaseConfig]
   );
 
   const handleSaveExpense = useCallback(() => {
@@ -432,6 +448,7 @@ export default function FinanceScreen({
         updatedAt: nowIso,
       };
 
+      deletedExpenseIdsRef.current.delete(updatedRecord.id);
       setExpenses((prev) =>
         prev.map((item) => (item.id === editingExpenseId ? updatedRecord : item))
       );
@@ -460,6 +477,7 @@ export default function FinanceScreen({
       createdBy: operatorName,
     };
 
+    deletedExpenseIdsRef.current.delete(newRecord.id);
     setExpenses((prev) => [newRecord, ...prev]);
     void upsertCashExpenseToSupabase({
       record: newRecord,
@@ -906,7 +924,10 @@ export default function FinanceScreen({
             }}
           />
           {parseDigits(expenseAmountRaw) > 0 && (
-            <span className="text-[11px] font-semibold" style={{ color: PALETTE.navyMuted }}>
+            <span
+              className="text-[11px] font-semibold"
+              style={{ color: PALETTE.navyMuted }}
+            >
               {formatRupiah(parseDigits(expenseAmountRaw))}
             </span>
           )}
@@ -1080,7 +1101,7 @@ export default function FinanceScreen({
             {expenses.map((exp) => (
               <div
                 key={exp.id}
-                className="rounded-2xl p-3 border flex flex-col gap-1"
+                className="rounded-2xl p-3 border flex flex-col gap-1.5"
                 style={{
                   backgroundColor: PALETTE.canvas,
                   borderColor:
@@ -1089,63 +1110,65 @@ export default function FinanceScreen({
                       : PALETTE.border,
                 }}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span
-                    className="text-xs font-extrabold truncate"
-                    style={{ color: PALETTE.navy }}
-                  >
-                    {CATEGORY_LABEL_MAP[exp.category] ?? exp.category}
-                  </span>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-col gap-0.5 min-w-0">
                     <span
-                      className="text-xs font-extrabold mr-1"
+                      className="text-[11px] font-extrabold"
                       style={{ color: PALETTE.pinkDark }}
                     >
-                      {formatRupiah(exp.amount)}
+                      {CATEGORY_LABEL_MAP[exp.category] ?? exp.category} •{' '}
+                      {exp.expenseDate || '-'}
                     </span>
+                    <span
+                      className="text-xs sm:text-sm font-bold break-words"
+                      style={{ color: PALETTE.navy }}
+                    >
+                      {exp.description}
+                    </span>
+                  </div>
+                  <span
+                    className="text-xs sm:text-sm font-extrabold shrink-0"
+                    style={{ color: PALETTE.navy }}
+                  >
+                    {formatRupiah(exp.amount)}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span
+                    className="text-[11px] truncate"
+                    style={{ color: PALETTE.navyMuted }}
+                  >
+                    Oleh: {exp.createdBy || operatorName}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
                       aria-label={`Edit ${exp.description}`}
                       onClick={() => handleStartEditExpense(exp)}
-                      className="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                       style={{
                         backgroundColor: PALETTE.navySoft,
                         color: PALETTE.navy,
                       }}
                     >
-                      <Pencil size={13} />
+                      <Pencil size={12} />
+                      Edit
                     </button>
                     <button
                       type="button"
                       aria-label={`Hapus ${exp.description}`}
                       onClick={() => handleDeleteExpense(exp)}
-                      className="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                       style={{
                         backgroundColor: PALETTE.dangerSoft,
                         color: PALETTE.dangerText,
                       }}
                     >
-                      <Trash2 size={13} />
+                      <Trash2 size={12} />
+                      Hapus
                     </button>
                   </div>
-                </div>
-                <div
-                  className="text-xs font-semibold"
-                  style={{ color: PALETTE.navy }}
-                >
-                  {exp.description}
-                </div>
-                <div
-                  className="text-[11px] flex flex-wrap items-center gap-x-3 gap-y-0.5"
-                  style={{ color: PALETTE.navyMuted }}
-                >
-                  <span>Tanggal: {exp.expenseDate || '-'}</span>
-                  {exp.receiptProof && (
-                    <span>Nota: {exp.receiptProof.name || 'Tersedia'}</span>
-                  )}
-                  {exp.physicalProof && (
-                    <span>Fisik: {exp.physicalProof.name || 'Tersedia'}</span>
-                  )}
                 </div>
               </div>
             ))}
@@ -1162,12 +1185,12 @@ export default function FinanceScreen({
         }}
       >
         <div className="flex items-center justify-between gap-2">
-          <h3
+          <h2
             className="text-sm sm:text-base font-extrabold"
             style={{ color: PALETTE.navy }}
           >
-            Ringkasan Laba Rugi
-          </h3>
+            Ringkasan Laba Rugi Aktual
+          </h2>
           <button
             type="button"
             onClick={() => setShowProfitLossSummary((prev) => !prev)}
@@ -1183,82 +1206,112 @@ export default function FinanceScreen({
         </div>
 
         {showProfitLossSummary && (
-          <div className="flex flex-col gap-2 text-xs sm:text-sm">
+          <div className="flex flex-col gap-2">
             <div
-              className="flex items-center justify-between py-1.5 border-b"
-              style={{ borderColor: PALETTE.border }}
+              className="rounded-xl p-3 flex items-center justify-between gap-2"
+              style={{ backgroundColor: PALETTE.canvas }}
             >
-              <span style={{ color: PALETTE.navyMuted }}>
-                1. Omset Penjualan ({validOrders.length} order aktif)
+              <span
+                className="text-xs font-bold"
+                style={{ color: PALETTE.navyMuted }}
+              >
+                Omset Penjualan ({validOrders.length} order aktif)
               </span>
-              <strong style={{ color: PALETTE.navy }}>
+              <span
+                className="text-xs sm:text-sm font-extrabold"
+                style={{ color: PALETTE.navy }}
+              >
                 {formatRupiah(profitLoss.salesTurnover)}
-              </strong>
-            </div>
-            <div
-              className="flex items-center justify-between py-1.5 border-b"
-              style={{ borderColor: PALETTE.border }}
-            >
-              <span style={{ color: PALETTE.navyMuted }}>
-                2. Belanja Kaos Polos
               </span>
-              <span style={{ color: PALETTE.navy }}>
+            </div>
+
+            <div
+              className="rounded-xl p-3 flex items-center justify-between gap-2"
+              style={{ backgroundColor: PALETTE.canvas }}
+            >
+              <span
+                className="text-xs font-bold"
+                style={{ color: PALETTE.navyMuted }}
+              >
+                Belanja Kaos
+              </span>
+              <span
+                className="text-xs sm:text-sm font-bold"
+                style={{ color: PALETTE.dangerText }}
+              >
                 - {formatRupiah(profitLoss.shirtShoppingTotal)}
               </span>
             </div>
+
             <div
-              className="flex items-center justify-between py-1.5 border-b"
-              style={{ borderColor: PALETTE.border }}
+              className="rounded-xl p-3 flex items-center justify-between gap-2"
+              style={{ backgroundColor: PALETTE.canvas }}
             >
-              <span style={{ color: PALETTE.navyMuted }}>
-                3. Belanja Cetak DTF
+              <span
+                className="text-xs font-bold"
+                style={{ color: PALETTE.navyMuted }}
+              >
+                Belanja Cetak DTF
               </span>
-              <span style={{ color: PALETTE.navy }}>
+              <span
+                className="text-xs sm:text-sm font-bold"
+                style={{ color: PALETTE.dangerText }}
+              >
                 - {formatRupiah(profitLoss.dtfShoppingTotal)}
               </span>
             </div>
+
             <div
-              className="flex items-center justify-between py-1.5 border-b"
-              style={{ borderColor: PALETTE.border }}
+              className="rounded-xl p-3 flex items-center justify-between gap-2"
+              style={{ backgroundColor: PALETTE.canvas }}
             >
-              <span style={{ color: PALETTE.navyMuted }}>
-                4. Pengeluaran Lainnya &amp; Overhead
+              <span
+                className="text-xs font-bold"
+                style={{ color: PALETTE.navyMuted }}
+              >
+                Bahan Penolong, Ekspedisi &amp; Overhead
               </span>
-              <span style={{ color: PALETTE.navy }}>
+              <span
+                className="text-xs sm:text-sm font-bold"
+                style={{ color: PALETTE.dangerText }}
+              >
                 - {formatRupiah(profitLoss.otherAndOverheadTotal)}
               </span>
             </div>
+
             <div
-              className="flex items-center justify-between pt-2 px-3.5 py-2.5 rounded-xl"
+              className="rounded-xl p-3.5 border flex items-center justify-between gap-2"
               style={{
                 backgroundColor:
                   profitLoss.netProfitActual >= 0
-                    ? PALETTE.pinkSoft
+                    ? PALETTE.successSoft
                     : PALETTE.dangerSoft,
+                borderColor:
+                  profitLoss.netProfitActual >= 0 ? '#86EFAC' : '#FECACA',
               }}
             >
               <span
-                className="font-extrabold"
+                className="text-xs sm:text-sm font-extrabold"
                 style={{
                   color:
                     profitLoss.netProfitActual >= 0
-                      ? PALETTE.pinkDark
+                      ? PALETTE.successText
                       : PALETTE.dangerText,
                 }}
               >
-                Laba Bersih Aktual
+                Laba / Rugi Bersih Aktual
               </span>
-              <strong
-                className="text-sm sm:text-base"
+              <span
+                className="text-sm sm:text-base font-extrabold"
                 style={{
                   color:
                     profitLoss.netProfitActual >= 0
-                      ? PALETTE.pinkDark
+                      ? PALETTE.successText
                       : PALETTE.dangerText,
                 }}
               >
                 {formatRupiah(profitLoss.netProfitActual)}
-              </strong>
+              </span>
             </div>
           </div>
         )}
@@ -1272,167 +1325,142 @@ export default function FinanceScreen({
           borderColor: PALETTE.border,
         }}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3
-            className="text-sm sm:text-base font-extrabold"
-            style={{ color: PALETTE.navy }}
+        <h2
+          className="text-sm sm:text-base font-extrabold"
+          style={{ color: PALETTE.navy }}
+        >
+          Buku Hutang &amp; Piutang
+        </h2>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div
+            className="rounded-2xl p-3.5 border flex flex-col gap-0.5"
+            style={{
+              backgroundColor: PALETTE.pinkSoft,
+              borderColor: PALETTE.pinkBorder,
+            }}
           >
-            Hutang &amp; Piutang
-          </h3>
-          <div className="flex items-center gap-2 text-xs font-extrabold">
             <span
-              className="px-2.5 py-1 rounded-lg"
-              style={{
-                backgroundColor: PALETTE.pinkSoft,
-                color: PALETTE.pinkDark,
-              }}
+              className="text-[11px] font-bold"
+              style={{ color: PALETTE.pinkDark }}
             >
-              Piutang: {formatRupiah(totalPiutang)}
+              Total Piutang Aktif (Tagihan Masuk)
             </span>
             <span
-              className="px-2.5 py-1 rounded-lg"
-              style={{
-                backgroundColor: PALETTE.navySoft,
-                color: PALETTE.navy,
-              }}
+              className="text-sm sm:text-base font-extrabold"
+              style={{ color: PALETTE.pinkDark }}
             >
-              Hutang: {formatRupiah(totalHutang)}
+              {formatRupiah(totalPiutang)}
+            </span>
+          </div>
+
+          <div
+            className="rounded-2xl p-3.5 border flex flex-col gap-0.5"
+            style={{
+              backgroundColor: PALETTE.navySoft,
+              borderColor: PALETTE.border,
+            }}
+          >
+            <span
+              className="text-[11px] font-bold"
+              style={{ color: PALETTE.navyMuted }}
+            >
+              Total Hutang Aktif (Kewajiban Keluar)
+            </span>
+            <span
+              className="text-sm sm:text-base font-extrabold"
+              style={{ color: PALETTE.navy }}
+            >
+              {formatRupiah(totalHutang)}
             </span>
           </div>
         </div>
 
         <div className="flex gap-2">
-          {(['PIUTANG', 'HUTANG'] as const).map((t) => {
+          {(['PIUTANG', 'HUTANG'] as DebtReceivableType[]).map((t) => {
             const active = debtType === t;
             return (
               <button
                 key={t}
                 type="button"
                 onClick={() => setDebtType(t)}
-                className="px-4 py-2 rounded-full text-xs font-extrabold cursor-pointer transition"
+                className="flex-1 py-2 rounded-xl text-xs font-extrabold cursor-pointer"
                 style={{
                   backgroundColor: active ? PALETTE.pink : PALETTE.navySoft,
                   color: active ? PALETTE.white : PALETTE.navy,
                 }}
               >
-                {t === 'PIUTANG' ? 'Piutang (Tagihan Masuk)' : 'Hutang (Kewajiban)'}
+                {t}
               </button>
             );
           })}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor="kaoslab-debt-party"
-              className="text-xs font-bold"
-              style={{ color: PALETTE.navy }}
-            >
-              Nama Pihak / Konsumen
-            </label>
-            <input
-              id="kaoslab-debt-party"
-              type="text"
-              value={partyName}
-              onChange={(e) => setPartyName(e.target.value)}
-              placeholder="Contoh: Budi / Vendor DTF"
-              className="w-full rounded-xl px-3.5 py-2 text-xs sm:text-sm border outline-none"
-              style={{
-                backgroundColor: PALETTE.canvas,
-                borderColor: PALETTE.border,
-                color: PALETTE.navy,
-              }}
-            />
-          </div>
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor="kaoslab-debt-phone"
-              className="text-xs font-bold"
-              style={{ color: PALETTE.navy }}
-            >
-              No. HP / WA (Opsional)
-            </label>
-            <input
-              id="kaoslab-debt-phone"
-              type="text"
-              value={partyPhone}
-              onChange={(e) => setPartyPhone(e.target.value)}
-              placeholder="08xxxxxxxxxx"
-              className="w-full rounded-xl px-3.5 py-2 text-xs sm:text-sm border outline-none"
-              style={{
-                backgroundColor: PALETTE.canvas,
-                borderColor: PALETTE.border,
-                color: PALETTE.navy,
-              }}
-            />
-          </div>
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor="kaoslab-debt-amount"
-              className="text-xs font-bold"
-              style={{ color: PALETTE.navy }}
-            >
-              Total Nominal (Rp)
-            </label>
-            <input
-              id="kaoslab-debt-amount"
-              type="text"
-              inputMode="numeric"
-              value={debtAmountRaw}
-              onChange={(e) =>
-                setDebtAmountRaw(e.target.value.replace(/[^\d]/g, ''))
-              }
-              placeholder="Contoh: 500000"
-              className="w-full rounded-xl px-3.5 py-2 text-xs sm:text-sm border outline-none"
-              style={{
-                backgroundColor: PALETTE.canvas,
-                borderColor: PALETTE.border,
-                color: PALETTE.navy,
-              }}
-            />
-          </div>
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor="kaoslab-debt-paid"
-              className="text-xs font-bold"
-              style={{ color: PALETTE.navy }}
-            >
-              Sudah Dibayar / DP (Rp)
-            </label>
-            <input
-              id="kaoslab-debt-paid"
-              type="text"
-              inputMode="numeric"
-              value={debtPaidRaw}
-              onChange={(e) =>
-                setDebtPaidRaw(e.target.value.replace(/[^\d]/g, ''))
-              }
-              placeholder="0"
-              className="w-full rounded-xl px-3.5 py-2 text-xs sm:text-sm border outline-none"
-              style={{
-                backgroundColor: PALETTE.canvas,
-                borderColor: PALETTE.border,
-                color: PALETTE.navy,
-              }}
-            />
-          </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <input
+            type="text"
+            value={partyName}
+            onChange={(e) => setPartyName(e.target.value)}
+            placeholder="Nama konsumen / vendor..."
+            className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+            style={{
+              backgroundColor: PALETTE.canvas,
+              borderColor: PALETTE.border,
+              color: PALETTE.navy,
+            }}
+          />
+          <input
+            type="text"
+            value={partyPhone}
+            onChange={(e) => setPartyPhone(e.target.value)}
+            placeholder="No. WA (opsional)..."
+            className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+            style={{
+              backgroundColor: PALETTE.canvas,
+              borderColor: PALETTE.border,
+              color: PALETTE.navy,
+            }}
+          />
         </div>
 
-        <div className="flex flex-col gap-1">
-          <label
-            htmlFor="kaoslab-debt-desc"
-            className="text-xs font-bold"
-            style={{ color: PALETTE.navy }}
-          >
-            Keterangan
-          </label>
+        <input
+          type="text"
+          value={debtDesc}
+          onChange={(e) => setDebtDesc(e.target.value)}
+          placeholder="Keterangan piutang / hutang..."
+          className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+          style={{
+            backgroundColor: PALETTE.canvas,
+            borderColor: PALETTE.border,
+            color: PALETTE.navy,
+          }}
+        />
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <input
-            id="kaoslab-debt-desc"
             type="text"
-            value={debtDesc}
-            onChange={(e) => setDebtDesc(e.target.value)}
-            placeholder="Catatan tambahan hutang atau piutang..."
-            className="w-full rounded-xl px-3.5 py-2 text-xs sm:text-sm border outline-none"
+            inputMode="numeric"
+            value={debtAmountRaw}
+            onChange={(e) =>
+              setDebtAmountRaw(e.target.value.replace(/[^\d]/g, ''))
+            }
+            placeholder="Total nominal (Rp)..."
+            className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+            style={{
+              backgroundColor: PALETTE.canvas,
+              borderColor: PALETTE.border,
+              color: PALETTE.navy,
+            }}
+          />
+          <input
+            type="text"
+            inputMode="numeric"
+            value={debtPaidRaw}
+            onChange={(e) =>
+              setDebtPaidRaw(e.target.value.replace(/[^\d]/g, ''))
+            }
+            placeholder="Sudah dibayar / DP (Rp)..."
+            className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
             style={{
               backgroundColor: PALETTE.canvas,
               borderColor: PALETTE.border,
@@ -1448,87 +1476,73 @@ export default function FinanceScreen({
           style={{ backgroundColor: PALETTE.navy }}
         >
           <Plus size={16} />
-          Catat {debtType === 'PIUTANG' ? 'Piutang' : 'Hutang'}
+          Tambah Catatan {debtType === 'PIUTANG' ? 'Piutang' : 'Hutang'}
         </button>
 
         {combinedDebtReceivables.length > 0 && (
           <div className="mt-1 flex flex-col gap-2">
             {combinedDebtReceivables.map((item) => {
-              const isManualItem = !item.referenceOrderId;
-              const isSettled = item.status === 'LUNAS' || item.remainingAmount <= 0;
+              const isManualItem = !item.id.startsWith('PIU-ORD-');
               return (
                 <div
                   key={item.id}
-                  className="rounded-2xl p-3 border flex items-start justify-between gap-2"
+                  className="rounded-2xl p-3 border flex flex-col gap-1"
                   style={{
                     backgroundColor: PALETTE.canvas,
                     borderColor: PALETTE.border,
                   }}
                 >
-                  <div className="flex flex-col gap-0.5 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex flex-col gap-0.5 min-w-0">
                       <span
-                        className="text-[11px] font-extrabold px-2 py-0.5 rounded-md"
+                        className="text-[11px] font-extrabold"
                         style={{
-                          backgroundColor:
-                            item.type === 'PIUTANG'
-                              ? PALETTE.pinkSoft
-                              : PALETTE.navySoft,
                           color:
                             item.type === 'PIUTANG'
                               ? PALETTE.pinkDark
                               : PALETTE.navy,
                         }}
                       >
-                        {item.type}
+                        {item.type} • {item.partyName} • {item.status}
                       </span>
                       <span
-                        className="text-xs font-extrabold truncate"
+                        className="text-xs font-semibold break-words"
                         style={{ color: PALETTE.navy }}
                       >
-                        {item.partyName}
+                        {item.description}
                       </span>
-                      {isSettled && (
-                        <span
-                          className="text-[11px] font-bold px-2 py-0.5 rounded-md"
-                          style={{
-                            backgroundColor: PALETTE.successSoft,
-                            color: PALETTE.successText,
-                          }}
-                        >
-                          LUNAS
-                        </span>
-                      )}
                     </div>
                     <span
-                      className="text-xs"
-                      style={{ color: PALETTE.navyMuted }}
-                    >
-                      {item.description}
-                    </span>
-                    <span
-                      className="text-[11px] font-bold"
+                      className="text-xs sm:text-sm font-extrabold shrink-0"
                       style={{ color: PALETTE.navy }}
                     >
-                      Sisa: {formatRupiah(item.remainingAmount)} dari{' '}
-                      {formatRupiah(item.totalAmount)}
+                      Sisa {formatRupiah(item.remainingAmount)}
                     </span>
                   </div>
 
-                  {isManualItem && !isSettled && (
-                    <button
-                      type="button"
-                      onClick={() => handleMarkSettled(item.id)}
-                      className="px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold flex items-center gap-1 shrink-0 cursor-pointer"
-                      style={{
-                        backgroundColor: PALETTE.successSoft,
-                        color: PALETTE.successText,
-                      }}
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span
+                      className="text-[11px]"
+                      style={{ color: PALETTE.navyMuted }}
                     >
-                      <CheckCircle2 size={13} />
-                      Lunasi
-                    </button>
-                  )}
+                      Total {formatRupiah(item.totalAmount)} • Terbayar{' '}
+                      {formatRupiah(item.paidAmount)}
+                    </span>
+                    {isManualItem && item.status !== 'LUNAS' && (
+                      <button
+                        type="button"
+                        onClick={() => handleMarkSettled(item.id)}
+                        className="px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                        style={{
+                          backgroundColor: PALETTE.successSoft,
+                          color: PALETTE.successText,
+                        }}
+                      >
+                        <CheckCircle2 size={12} />
+                        Tandai Lunas
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}
@@ -1536,37 +1550,50 @@ export default function FinanceScreen({
         )}
       </div>
 
-      {/* EKSPOR LAPORAN KEUANGAN */}
+      {/* EKSPOR LAPORAN */}
       <div
-        className="w-full rounded-[22px] p-4 sm:p-5 border flex flex-col sm:flex-row gap-2.5"
+        className="w-full rounded-[22px] p-4 sm:p-5 border flex flex-col gap-3"
         style={{
           backgroundColor: PALETTE.white,
           borderColor: PALETTE.border,
         }}
       >
-        <button
-          type="button"
-          disabled={isExporting}
-          onClick={() => void handleExportFinance('PDF')}
-          className="flex-1 py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold text-white flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-          style={{ backgroundColor: PALETTE.navy }}
+        <h2
+          className="text-sm sm:text-base font-extrabold"
+          style={{ color: PALETTE.navy }}
         >
-          <FileText size={16} />
-          {isExporting ? 'Memproses...' : 'Cetak Laporan PDF'}
-        </button>
-        <button
-          type="button"
-          disabled={isExporting}
-          onClick={() => void handleExportFinance('CSV')}
-          className="flex-1 py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-          style={{
-            backgroundColor: PALETTE.navySoft,
-            color: PALETTE.navy,
-          }}
-        >
-          <Download size={16} />
-          {isExporting ? 'Memproses...' : 'Ekspor Rekap CSV'}
-        </button>
+          Ekspor Laporan Keuangan
+        </h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={() => {
+              void handleExportFinance('PDF');
+            }}
+            className="w-full py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold text-white flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            style={{ backgroundColor: PALETTE.pink }}
+          >
+            <FileText size={16} />
+            {isExporting ? 'Memproses...' : 'Cetak / Ekspor PDF'}
+          </button>
+
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={() => {
+              void handleExportFinance('CSV');
+            }}
+            className="w-full py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            style={{
+              backgroundColor: PALETTE.navySoft,
+              color: PALETTE.navy,
+            }}
+          >
+            <Download size={16} />
+            {isExporting ? 'Memproses...' : 'Ekspor CSV'}
+          </button>
+        </div>
       </div>
     </div>
   );

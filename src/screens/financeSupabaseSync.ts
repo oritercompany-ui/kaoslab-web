@@ -16,6 +16,15 @@ function buildHeaders(anonKey: string): Record<string, string> {
   };
 }
 
+function buildDeleteHeaders(anonKey: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${anonKey}`,
+    apikey: anonKey,
+    'Content-Type': 'application/json',
+    Prefer: 'return=minimal',
+  };
+}
+
 function normalizeBrandFilter(brandName: string): string {
   return encodeURIComponent(brandName.trim());
 }
@@ -55,6 +64,34 @@ export async function upsertCashExpenseToSupabase(params: {
   }
 }
 
+export async function deleteCashExpenseFromSupabase(params: {
+  id: string;
+  brandName?: string;
+  config?: SupabaseFinanceConfig;
+}): Promise<boolean> {
+  if (typeof fetch !== 'function') return false;
+  const { url, anonKey } = resolveSupabaseFinanceConfig(params.config);
+  if (!url || !anonKey || !params.id.trim()) return false;
+
+  try {
+    const idFilter = `id=eq.${encodeURIComponent(params.id.trim())}`;
+    const trimmedBrand = params.brandName?.trim();
+    const brandFilter = trimmedBrand
+      ? `&brand_name=eq.${normalizeBrandFilter(trimmedBrand)}`
+      : '';
+    const res = await fetch(
+      `${url}/rest/v1/finance_cash_expenses?${idFilter}${brandFilter}`,
+      {
+        method: 'DELETE',
+        headers: buildDeleteHeaders(anonKey),
+      }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 export async function upsertDebtReceivableToSupabase(params: {
   record: DebtReceivableRecord;
   brandName: string;
@@ -86,6 +123,34 @@ export async function upsertDebtReceivableToSupabase(params: {
         updated_at: params.record.updatedAt,
       }),
     });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteDebtReceivableFromSupabase(params: {
+  id: string;
+  brandName?: string;
+  config?: SupabaseFinanceConfig;
+}): Promise<boolean> {
+  if (typeof fetch !== 'function') return false;
+  const { url, anonKey } = resolveSupabaseFinanceConfig(params.config);
+  if (!url || !anonKey || !params.id.trim()) return false;
+
+  try {
+    const idFilter = `id=eq.${encodeURIComponent(params.id.trim())}`;
+    const trimmedBrand = params.brandName?.trim();
+    const brandFilter = trimmedBrand
+      ? `&brand_name=eq.${normalizeBrandFilter(trimmedBrand)}`
+      : '';
+    const res = await fetch(
+      `${url}/rest/v1/finance_debts_receivables?${idFilter}${brandFilter}`,
+      {
+        method: 'DELETE',
+        headers: buildDeleteHeaders(anonKey),
+      }
+    );
     return res.ok;
   } catch {
     return false;
