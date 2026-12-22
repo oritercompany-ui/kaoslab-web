@@ -25,6 +25,8 @@ export interface StockToOrderPayload {
   size: SizeCode;
   qty: number;
   stockId?: string;
+  availableStock?: number;
+  isOutOfStock?: boolean;
 }
 
 export interface KaosLabStockTabProps {
@@ -49,6 +51,10 @@ const PND_ADMIN = {
   pinkDark: '#BE185D',
   pinkSoft: '#FDF2F8',
   border: '#DCE3EE',
+  warnBg: '#FEF2F2',
+  warnText: '#B91C1C',
+  okBg: '#DCFCE7',
+  okText: '#15803D',
 };
 
 const SIZE_OPTIONS = [
@@ -94,6 +100,7 @@ export default function KaosLabStockTab({
     useState<string>('');
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [statusBanner, setStatusBanner] = useState<string>('');
+  const [stockAlertNotice, setStockAlertNotice] = useState<string>('');
 
   const latestStocksRef = useRef<StockItem[]>(stocks);
   useEffect(() => {
@@ -109,6 +116,41 @@ export default function KaosLabStockTab({
     () => products.find((p) => p.id === stockProdId) ?? products[0],
     [products, stockProdId]
   );
+
+  const selectedColor = useMemo(
+    () => stockColor.trim() || DEFAULT_COLORS[0] || 'Hitam',
+    [stockColor]
+  );
+
+  const selectedSize = useMemo(
+    () => normalizeSizeCode(stockSize || 'L'),
+    [stockSize]
+  );
+
+  const matchedSelectedStock = useMemo(() => {
+    if (!stockProduct) return null;
+    return (
+      stocks.find(
+        (s) =>
+          s.productId === stockProduct.id &&
+          s.color.trim().toLowerCase() === selectedColor.toLowerCase() &&
+          s.size === selectedSize
+      ) ?? null
+    );
+  }, [stocks, stockProduct, selectedColor, selectedSize]);
+
+  const selectedStockQty = matchedSelectedStock?.quantity ?? 0;
+
+  useEffect(() => {
+    if (!stockProduct) return;
+    if (selectedStockQty <= 0) {
+      setStockAlertNotice(
+        `Stok kosong: ${stockProduct.name} • Warna ${selectedColor} • Size ${selectedSize} (0 pcs).`
+      );
+    } else {
+      setStockAlertNotice('');
+    }
+  }, [stockProduct, selectedColor, selectedSize, selectedStockQty]);
 
   const handlePullFromSupabase = useCallback(async () => {
     if (isSyncing) return;
@@ -186,15 +228,56 @@ export default function KaosLabStockTab({
 
   const handleSendToOrderScreen = useCallback(
     (payload: StockToOrderPayload) => {
+      const matched =
+        stocks.find(
+          (s) =>
+            (payload.stockId && s.id === payload.stockId) ||
+            (s.productId === payload.productId &&
+              s.color.trim().toLowerCase() === payload.color.trim().toLowerCase() &&
+              s.size === payload.size)
+        ) ?? null;
+
+      const availableStock = matched ? matched.quantity : 0;
+      const isOutOfStock = availableStock <= 0 || payload.qty > availableStock;
+
+      const enrichedPayload: StockToOrderPayload = {
+        ...payload,
+        availableStock,
+        isOutOfStock,
+      };
+
+      if (availableStock <= 0) {
+        const msg = `Pemberitahuan Order: Stok ${payload.productName} (${payload.color}, Size ${payload.size}) KOSONG (0 pcs)!`;
+        setStockAlertNotice(msg);
+        window.dispatchEvent(
+          new CustomEvent('kaoslab:stock-alert', {
+            detail: { ...enrichedPayload, message: msg },
+          })
+        );
+      } else if (payload.qty > availableStock) {
+        const msg = `Pemberitahuan Order: Qty ${payload.qty} pcs melebihi stok tersedia (${availableStock} pcs) untuk ${payload.productName} (${payload.color}, Size ${payload.size}).`;
+        setStockAlertNotice(msg);
+        window.dispatchEvent(
+          new CustomEvent('kaoslab:stock-alert', {
+            detail: { ...enrichedPayload, message: msg },
+          })
+        );
+      } else {
+        setStockAlertNotice('');
+      }
+
       if (onSendStockToOrderScreen) {
-        onSendStockToOrderScreen(payload);
+        onSendStockToOrderScreen(enrichedPayload);
         return;
       }
+
       setStatusBanner(
-        `Siap dikirim ke OrderScreen: ${payload.productName} (${payload.color}, ${payload.size}) x${payload.qty} pcs.`
+        availableStock <= 0
+          ? `Stok KOSONG untuk ${payload.productName} (${payload.color}, ${payload.size}). Tetap diteruskan ke form order dengan peringatan.`
+          : `Siap dikirim ke OrderScreen: ${payload.productName} (${payload.color}, ${payload.size}) x${payload.qty} pcs (Stok tersedia: ${availableStock} pcs).`
       );
     },
-    [onSendStockToOrderScreen]
+    [stocks, onSendStockToOrderScreen]
   );
 
   const handleAdjustStock = useCallback(async () => {
@@ -251,7 +334,6 @@ export default function KaosLabStockTab({
       nextStocks = [targetStock, ...currentList];
     }
 
-    // Update state lokal & parent secara sinkron dulu agar tidak hilang saat re-render
     latestStocksRef.current = nextStocks;
     onChangeStocks(nextStocks);
 
@@ -351,6 +433,21 @@ export default function KaosLabStockTab({
         </button>
       </div>
 
+      {/* PEMBERITAHUAN STOK KOSONG SAAT MASUK FORM ORDER */}
+      {stockAlertNotice && (
+        <div
+          role="alert"
+          className="rounded-xl px-3.5 py-2.5 text-xs font-extrabold border"
+          style={{
+            backgroundColor: PND_ADMIN.warnBg,
+            borderColor: PND_ADMIN.warnText,
+            color: PND_ADMIN.warnText,
+          }}
+        >
+          {stockAlertNotice}
+        </div>
+      )}
+
       {/* FORM PENYESUAIAN STOK */}
       <div
         className="rounded-2xl p-3.5 border flex flex-col gap-3"
@@ -364,14 +461,13 @@ export default function KaosLabStockTab({
             1. Pilih Produk Stok
           </span>
           <span className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
-            Klik salah satu produk kaos/item untuk menentukan stok yang akan
-            diatur atau dikirim ke order.
+            Klik salah satu produk kaos/item untuk melihat atau mengatur stok baju &amp; warna.
           </span>
         </div>
 
         <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
           {products.map((p) => {
-            const active = p.id === stockProdId;
+            const active = p.id === (stockProduct?.id ?? stockProdId);
             return (
               <button
                 key={p.id}
@@ -398,7 +494,7 @@ export default function KaosLabStockTab({
               className="text-xs font-bold"
               style={{ color: PND_ADMIN.navy }}
             >
-              2. Warna Kain / Item
+              2. Warna Baju / Kain
             </label>
             <input
               id="kaoslab-stock-color"
@@ -519,9 +615,10 @@ export default function KaosLabStockTab({
               handleSendToOrderScreen({
                 productId: stockProduct?.id ?? stockProdId,
                 productName: stockProduct?.name ?? 'Produk',
-                color: stockColor.trim() || DEFAULT_COLORS[0] || 'Hitam',
-                size: normalizeSizeCode(stockSize || 'L'),
+                color: selectedColor,
+                size: selectedSize,
                 qty: Math.max(1, Math.abs(parseNum(stockDeltaInput, 1))),
+                stockId: matchedSelectedStock?.id,
               })
             }
             className="py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold border flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
@@ -590,59 +687,79 @@ export default function KaosLabStockTab({
         </div>
       )}
 
-      {/* DAFTAR STOK TERSIMPAN */}
+      {/* DAFTAR STOK BAJU & WARNA */}
       <span className="text-xs font-bold" style={{ color: PND_ADMIN.navy }}>
-        Daftar Stok Tersimpan ({stocks.length})
+        Stok Baju &amp; Warna Tersimpan ({stocks.length})
       </span>
       {stocks.length === 0 ? (
         <p className="text-xs" style={{ color: PND_ADMIN.navyMuted }}>
-          Belum ada data stok.
+          Belum ada data stok baju &amp; warna.
         </p>
       ) : (
         <div className="flex flex-col gap-2">
-          {stocks.map((st) => (
-            <div
-              key={st.id}
-              className="rounded-2xl p-3 border flex items-center justify-between gap-2"
-              style={{
-                backgroundColor: PND_ADMIN.canvas,
-                borderColor: PND_ADMIN.border,
-              }}
-            >
-              <div className="flex flex-col gap-0.5 min-w-0">
-                <div
-                  className="text-xs font-extrabold truncate"
-                  style={{ color: PND_ADMIN.navy }}
-                >
-                  {st.productName} • {st.color} • Size {st.size}
-                </div>
-                <div className="text-xs" style={{ color: PND_ADMIN.navyMuted }}>
-                  Jumlah: {st.quantity} pcs
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() =>
-                  handleSendToOrderScreen({
-                    productId: st.productId,
-                    productName: st.productName,
-                    color: st.color,
-                    size: normalizeSizeCode(st.size),
-                    qty: Math.max(1, st.quantity),
-                    stockId: st.id,
-                  })
-                }
-                className="px-3 py-1.5 rounded-xl text-xs font-extrabold shrink-0 cursor-pointer"
+          {stocks.map((st) => {
+            const isEmpty = (Number(st.quantity) || 0) <= 0;
+            return (
+              <div
+                key={st.id}
+                className="rounded-2xl p-3 border flex items-center justify-between gap-2"
                 style={{
-                  backgroundColor: PND_ADMIN.navySoft,
-                  color: PND_ADMIN.navy,
+                  backgroundColor: isEmpty ? PND_ADMIN.warnBg : PND_ADMIN.canvas,
+                  borderColor: isEmpty ? PND_ADMIN.warnText : PND_ADMIN.border,
                 }}
               >
-                Pakai di Order
-              </button>
-            </div>
-          ))}
+                <div className="flex flex-col gap-0.5 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span
+                      className="text-xs font-extrabold truncate"
+                      style={{ color: PND_ADMIN.navy }}
+                    >
+                      {st.productName} • Warna {st.color} • Size {st.size}
+                    </span>
+                    <span
+                      className="text-[10px] font-extrabold px-2 py-0.5 rounded-full"
+                      style={{
+                        backgroundColor: isEmpty
+                          ? PND_ADMIN.warnBg
+                          : PND_ADMIN.okBg,
+                        color: isEmpty
+                          ? PND_ADMIN.warnText
+                          : PND_ADMIN.okText,
+                      }}
+                    >
+                      {isEmpty ? 'STOK KOSONG' : `${st.quantity} PCS TERSEDIA`}
+                    </span>
+                  </div>
+                  <div className="text-xs" style={{ color: PND_ADMIN.navyMuted }}>
+                    Jumlah: {st.quantity} pcs
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleSendToOrderScreen({
+                      productId: st.productId,
+                      productName: st.productName,
+                      color: st.color,
+                      size: normalizeSizeCode(st.size),
+                      qty: Math.max(1, st.quantity),
+                      stockId: st.id,
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-xl text-xs font-extrabold shrink-0 cursor-pointer"
+                  style={{
+                    backgroundColor: isEmpty
+                      ? PND_ADMIN.warnText
+                      : PND_ADMIN.navySoft,
+                    color: isEmpty ? PND_ADMIN.white : PND_ADMIN.navy,
+                  }}
+                >
+                  Pakai di Order
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
 
