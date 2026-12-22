@@ -120,6 +120,51 @@ function pickNum(obj: object | undefined, keys: string[], fallback = 0): number 
   return fallback;
 }
 
+function formatTimeFromRaw(rawValue?: string): string {
+  if (!rawValue) return '';
+  const trimmed = rawValue.trim();
+  if (!trimmed) return '';
+
+  // Jika hanya tanggal YYYY-MM-DD tanpa komponen jam, jangan mengarang jam
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return '';
+  }
+
+  // Tangkap pola jam langsung bila ada (misal "15:21" atau "15:21:05")
+  const explicitTimeMatch = trimmed.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+  if (explicitTimeMatch) {
+    const hh = explicitTimeMatch[1].padStart(2, '0');
+    const mm = explicitTimeMatch[2];
+    return `${hh}:${mm}`;
+  }
+
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return '';
+
+  return new Intl.DateTimeFormat('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(parsed);
+}
+
+function getOrderTimeDisplay(order: OrderRecord): string {
+  const ext = order as OrderRecord & {
+    orderTime?: string;
+    createdTime?: string;
+    updatedAt?: string;
+    orderDate?: string;
+  };
+  return (
+    formatTimeFromRaw(ext.orderTime) ||
+    formatTimeFromRaw(ext.createdTime) ||
+    formatTimeFromRaw(ext.orderDate) ||
+    formatTimeFromRaw(order.createdAt) ||
+    formatTimeFromRaw(ext.updatedAt) ||
+    ''
+  );
+}
+
 function getOrderCreatorAccount(
   order: OrderRecord,
   fallbackOperatorName: string
@@ -729,6 +774,7 @@ export default function OrderListScreen({
                 pickStr(extOrder, ['orderDate']) ||
                 pickStr(order, ['createdAt']).slice(0, 10) ||
                 '-';
+              const displayTime = getOrderTimeDisplay(order);
 
               const payBadgeStyle =
                 pay.label === 'LUNAS'
@@ -804,6 +850,7 @@ export default function OrderListScreen({
                       style={{ color: PALETTE.pinkDark }}
                     >
                       Akun: {creatorAccount} • {displayDate}
+                      {displayTime ? ` • ${displayTime}` : ''}
                     </div>
 
                     <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
@@ -973,27 +1020,26 @@ export default function OrderListScreen({
                                 className="text-xs font-bold truncate"
                                 style={{ color: PALETTE.navy }}
                               >
-                                {itemName} • {colorText} • {sleeveText} •{' '}
-                                {sizeText}
+                                {itemName} • {colorText} • {sleeveText}
                               </span>
                               <span
                                 className="text-xs font-extrabold shrink-0"
-                                style={{ color: PALETTE.pinkDark }}
+                                style={{ color: PALETTE.navy }}
                               >
                                 {itemQty} pcs
                               </span>
                             </div>
 
-                            <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
                               <span
-                                className="text-[11px] truncate"
+                                className="truncate"
                                 style={{ color: PALETTE.navyMuted }}
                               >
-                                DTF: {dtfText}
+                                Size {sizeText} • {dtfText}
                               </span>
                               <span
-                                className="text-[11px] font-bold shrink-0"
-                                style={{ color: PALETTE.navy }}
+                                className="font-bold shrink-0"
+                                style={{ color: PALETTE.pinkDark }}
                               >
                                 {formatRupiah(itemPrice)}
                               </span>
@@ -1004,23 +1050,53 @@ export default function OrderListScreen({
                     </div>
                   )}
 
-                  {/* RINGKASAN PEMBAYARAN */}
+                  {/* RINGKASAN PEMBAYARAN & CATATAN */}
                   <div
-                    className="rounded-2xl p-3 border flex items-center justify-between gap-3"
+                    className="rounded-2xl p-3 border flex flex-col gap-1.5"
                     style={{
-                      backgroundColor: PALETTE.pinkSoft,
-                      borderColor: PALETTE.pinkBorder,
+                      backgroundColor: PALETTE.canvas,
+                      borderColor: PALETTE.border,
                     }}
                   >
-                    <div className="min-w-0">
-                      <div
-                        className="text-[11px] font-semibold truncate"
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span
+                        className="font-semibold"
                         style={{ color: PALETTE.navyMuted }}
                       >
-                        {pay.methodText} • Masuk {formatRupiah(pay.paid)}
-                      </div>
-                      <div
-                        className="text-xs font-extrabold mt-0.5"
+                        Total Tagihan ({pay.methodText})
+                      </span>
+                      <span
+                        className="font-extrabold"
+                        style={{ color: PALETTE.navy }}
+                      >
+                        {formatRupiah(pay.total)}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span
+                        className="font-semibold"
+                        style={{ color: PALETTE.navyMuted }}
+                      >
+                        Terbayar / DP
+                      </span>
+                      <span
+                        className="font-bold"
+                        style={{ color: PALETTE.successText }}
+                      >
+                        {formatRupiah(pay.paid)}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span
+                        className="font-semibold"
+                        style={{ color: PALETTE.navyMuted }}
+                      >
+                        Sisa Tagihan
+                      </span>
+                      <span
+                        className="font-extrabold"
                         style={{
                           color:
                             pay.remaining > 0
@@ -1028,24 +1104,31 @@ export default function OrderListScreen({
                               : PALETTE.successText,
                         }}
                       >
-                        Sisa: {formatRupiah(pay.remaining)}
-                      </div>
+                        {formatRupiah(pay.remaining)}
+                      </span>
                     </div>
 
-                    <div className="text-right shrink-0">
+                    {(pickStr(extOrder, ['notes', 'note']) ||
+                      pickStr(extOrder.fulfillment, ['address'])) && (
                       <div
-                        className="text-[11px] font-bold"
-                        style={{ color: PALETTE.navyMuted }}
+                        className="pt-1.5 mt-0.5 border-t text-[11px] flex flex-col gap-0.5"
+                        style={{
+                          borderColor: PALETTE.border,
+                          color: PALETTE.navyMuted,
+                        }}
                       >
-                        Total
+                        {pickStr(extOrder.fulfillment, ['address']) ? (
+                          <div>
+                            📍 Kirim: {pickStr(extOrder.fulfillment, ['address'])}
+                          </div>
+                        ) : null}
+                        {pickStr(extOrder, ['notes', 'note']) ? (
+                          <div>
+                            📝 Catatan: {pickStr(extOrder, ['notes', 'note'])}
+                          </div>
+                        ) : null}
                       </div>
-                      <div
-                        className="text-base font-extrabold"
-                        style={{ color: PALETTE.navy }}
-                      >
-                        {formatRupiah(pay.total)}
-                      </div>
-                    </div>
+                    )}
                   </div>
 
                   {/* AKSI ORDER */}
@@ -1098,7 +1181,7 @@ export default function OrderListScreen({
 
                     <button
                       type="button"
-                      onClick={() => handleSendWaCustomer(order)}
+                      onClick={() => void handleSendWaCustomer(order)}
                       className="py-2 px-3 rounded-xl text-xs font-extrabold cursor-pointer"
                       style={{
                         backgroundColor: PALETTE.successBg,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Send } from 'lucide-react';
 import {
   DEFAULT_COLORS,
@@ -93,6 +93,12 @@ export default function KaosLabStockTab({
   const [purchaseUnitPriceInput, setPurchaseUnitPriceInput] =
     useState<string>('');
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [statusBanner, setStatusBanner] = useState<string>('');
+
+  const latestStocksRef = useRef<StockItem[]>(stocks);
+  useEffect(() => {
+    latestStocksRef.current = stocks;
+  }, [stocks]);
 
   const syncOpts = useMemo(
     () => ({ supabaseUrl, supabaseAnonKey, operatorName }),
@@ -107,10 +113,11 @@ export default function KaosLabStockTab({
   const handlePullFromSupabase = useCallback(async () => {
     if (isSyncing) return;
     setIsSyncing(true);
+    setStatusBanner('Menarik data stok dari Supabase...');
     try {
       const { stocks: remoteStocks } = await pullStockDataFromSupabase(syncOpts);
       if (remoteStocks && remoteStocks.length > 0) {
-        const normalized = remoteStocks.map((row) => {
+        const normalized: StockItem[] = remoteStocks.map((row) => {
           const r = row as unknown as Record<string, unknown>;
           return {
             ...row,
@@ -125,18 +132,19 @@ export default function KaosLabStockTab({
             quantity: Number(r.quantity ?? r.qtyOnHand ?? r.qty_on_hand ?? 0),
           };
         });
+        latestStocksRef.current = normalized;
         onChangeStocks(normalized);
-        window.alert(
-          `Sinkron Berhasil: ${normalized.length} data stok ditarik dari Supabase.`
+        setStatusBanner(
+          `Sinkron berhasil: ${normalized.length} data stok dimuat dari database.`
         );
       } else {
-        window.alert(
-          'Info: Belum ada data stok di Supabase atau key belum diatur.'
+        setStatusBanner(
+          'Belum ada data stok di Supabase atau konfigurasi key belum diatur.'
         );
       }
     } catch (err) {
-      window.alert(
-        `Gagal Tarik DB: ${
+      setStatusBanner(
+        `Gagal tarik DB: ${
           err instanceof Error ? err.message : 'Terjadi kesalahan sinkronisasi.'
         }`
       );
@@ -182,17 +190,17 @@ export default function KaosLabStockTab({
         onSendStockToOrderScreen(payload);
         return;
       }
-      window.alert(
+      setStatusBanner(
         `Siap dikirim ke OrderScreen: ${payload.productName} (${payload.color}, ${payload.size}) x${payload.qty} pcs.`
       );
     },
     [onSendStockToOrderScreen]
   );
 
-  const handleAdjustStock = useCallback(() => {
+  const handleAdjustStock = useCallback(async () => {
     const targetProduct = stockProduct;
     if (!targetProduct) {
-      window.alert('Validasi: Pilih produk stok terlebih dahulu.');
+      setStatusBanner('Validasi: Pilih produk stok terlebih dahulu.');
       return;
     }
 
@@ -200,12 +208,15 @@ export default function KaosLabStockTab({
     const cleanSize = normalizeSizeCode(stockSize || 'L');
     const delta = parseNum(stockDeltaInput, 0);
     if (delta === 0) {
-      window.alert('Validasi: Isi jumlah perubahan stok (misalnya 5 atau -2).');
+      setStatusBanner(
+        'Validasi: Isi jumlah perubahan stok (misalnya 5 atau -2).'
+      );
       return;
     }
 
     const nowIso = new Date().toISOString();
-    const idx = stocks.findIndex(
+    const currentList = latestStocksRef.current;
+    const idx = currentList.findIndex(
       (s) =>
         s.productId === targetProduct.id &&
         s.color.trim().toLowerCase() === cleanColor.toLowerCase() &&
@@ -216,14 +227,16 @@ export default function KaosLabStockTab({
     let nextStocks: StockItem[];
 
     if (idx >= 0) {
-      const current = stocks[idx];
+      const current = currentList[idx];
       const nextQty = Math.max(0, current.quantity + delta);
       targetStock = {
         ...current,
         quantity: nextQty,
         updatedAt: nowIso,
       };
-      nextStocks = stocks.map((item, i) => (i === idx ? targetStock : item));
+      nextStocks = currentList.map((item, i) =>
+        i === idx ? targetStock : item
+      );
     } else {
       const nextQty = Math.max(0, delta);
       targetStock = {
@@ -235,52 +248,66 @@ export default function KaosLabStockTab({
         quantity: nextQty,
         updatedAt: nowIso,
       };
-      nextStocks = [targetStock, ...stocks];
+      nextStocks = [targetStock, ...currentList];
     }
 
+    // Update state lokal & parent secara sinkron dulu agar tidak hilang saat re-render
+    latestStocksRef.current = nextStocks;
     onChangeStocks(nextStocks);
-    void syncStockItemToSupabase(
-      {
-        ...targetStock,
-        skuLabel: `${targetProduct.name} (${cleanColor} ${cleanSize})`,
-        qtyOnHand: targetStock.quantity,
-      } as unknown as StockItem,
-      syncOpts
-    );
-
-    if (delta > 0) {
-      const unitPrice = Math.max(0, parseNum(purchaseUnitPriceInput, 0));
-      void syncStockPurchaseToSupabase(
-        {
-          id: `PUR-${Date.now().toString().slice(-6)}`,
-          stockId: targetStock.id,
-          productId: targetProduct.id,
-          itemName: `${targetProduct.name} (${cleanColor} ${cleanSize})`,
-          sizeCode: cleanSize,
-          colorName: cleanColor,
-          qtyBought: delta,
-          unitPrice,
-          purchasedAt: nowIso,
-          createdBy: operatorName,
-        },
-        syncOpts
-      );
-    }
 
     setStockColor('');
     setStockSize('');
     setStockDeltaInput('');
+    const unitPrice = Math.max(0, parseNum(purchaseUnitPriceInput, 0));
     setPurchaseUnitPriceInput('');
 
-    window.alert(
-      `Stok Diperbarui: ${targetProduct.name} (${cleanColor}, ${cleanSize}) disesuaikan & disinkronkan.`
+    setStatusBanner(
+      `Tersimpan lokal: ${targetProduct.name} (${cleanColor}, ${cleanSize}) = ${targetStock.quantity} pcs. Menyinkronkan ke DB...`
     );
+
+    try {
+      await syncStockItemToSupabase(
+        {
+          ...targetStock,
+          skuLabel: `${targetProduct.name} (${cleanColor} ${cleanSize})`,
+          qtyOnHand: targetStock.quantity,
+        } as unknown as StockItem,
+        syncOpts
+      );
+
+      if (delta > 0) {
+        await syncStockPurchaseToSupabase(
+          {
+            id: `PUR-${Date.now().toString().slice(-6)}`,
+            stockId: targetStock.id,
+            productId: targetProduct.id,
+            itemName: `${targetProduct.name} (${cleanColor} ${cleanSize})`,
+            sizeCode: cleanSize,
+            colorName: cleanColor,
+            qtyBought: delta,
+            unitPrice,
+            purchasedAt: nowIso,
+            createdBy: operatorName,
+          },
+          syncOpts
+        );
+      }
+
+      setStatusBanner(
+        `Stok tersimpan & tersinkron: ${targetProduct.name} (${cleanColor}, ${cleanSize}) • Total ${targetStock.quantity} pcs.`
+      );
+    } catch (err) {
+      setStatusBanner(
+        `Stok tersimpan lokal (${targetStock.quantity} pcs), namun sync DB gagal: ${
+          err instanceof Error ? err.message : 'Kesalahan jaringan/DB.'
+        }`
+      );
+    }
   }, [
     stockProduct,
     stockColor,
     stockSize,
     stockDeltaInput,
-    stocks,
     onChangeStocks,
     syncOpts,
     purchaseUnitPriceInput,
@@ -480,7 +507,7 @@ export default function KaosLabStockTab({
         <div className="flex flex-col sm:flex-row gap-2 mt-1">
           <button
             type="button"
-            onClick={handleAdjustStock}
+            onClick={() => void handleAdjustStock()}
             className="flex-1 py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold text-white cursor-pointer"
             style={{ backgroundColor: PND_ADMIN.pink }}
           >
@@ -616,6 +643,22 @@ export default function KaosLabStockTab({
               </button>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* STATUS SIMPAN / SINKRONISASI PALING BAWAH */}
+      {statusBanner && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-xl px-3.5 py-2.5 text-xs font-bold border"
+          style={{
+            backgroundColor: PND_ADMIN.navySoft,
+            borderColor: PND_ADMIN.border,
+            color: PND_ADMIN.navy,
+          }}
+        >
+          {statusBanner}
         </div>
       )}
     </div>

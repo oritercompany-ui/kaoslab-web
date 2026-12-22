@@ -46,6 +46,36 @@ export interface DashboardScreenProps {
   ) => void;
 }
 
+type MockupAssetLike = {
+  uri?: string;
+  url?: string;
+  dataUrl?: string;
+  previewUrl?: string;
+  name?: string;
+};
+
+type OrderWithExtrasLike = OrderRecord & {
+  isDraft?: boolean;
+  productionProgress?: string;
+  progressStage?: string;
+  progressStatus?: string;
+  progress?: string;
+  mockupUrl?: string;
+  mockupImage?: string;
+  mockupUri?: string;
+  customerMockup?: string | MockupAssetLike;
+  mockup?: string | MockupAssetLike;
+  designMockup?: string | MockupAssetLike;
+  attachments?: Array<MockupAssetLike & { type?: string; kind?: string }>;
+};
+
+interface MockupPreviewModalState {
+  orderId: string;
+  customerName: string;
+  progressLabel: string;
+  uri: string;
+}
+
 const ALLOWED_STATUS_LIST: readonly AllowedOrderStatus[] = [
   'DRAFT',
   'NEW',
@@ -191,6 +221,91 @@ function getNextStatus(current: AllowedOrderStatus): AllowedOrderStatus | null {
   return null;
 }
 
+function extractMockupUriFromValue(val: unknown): string {
+  if (!val) return '';
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return '';
+    if (
+      trimmed.startsWith('data:image/') ||
+      trimmed.startsWith('http://') ||
+      trimmed.startsWith('https://') ||
+      trimmed.startsWith('blob:') ||
+      trimmed.startsWith('file://')
+    ) {
+      return trimmed;
+    }
+    return '';
+  }
+  if (typeof val === 'object') {
+    const obj = val as MockupAssetLike;
+    return (
+      extractMockupUriFromValue(obj.uri) ||
+      extractMockupUriFromValue(obj.url) ||
+      extractMockupUriFromValue(obj.previewUrl) ||
+      extractMockupUriFromValue(obj.dataUrl)
+    );
+  }
+  return '';
+}
+
+function getOrderMockupUri(order: OrderRecord): string {
+  const ext = order as OrderWithExtrasLike;
+  const direct =
+    extractMockupUriFromValue(ext.customerMockup) ||
+    extractMockupUriFromValue(ext.designMockup) ||
+    extractMockupUriFromValue(ext.mockup) ||
+    extractMockupUriFromValue(ext.mockupUrl) ||
+    extractMockupUriFromValue(ext.mockupImage) ||
+    extractMockupUriFromValue(ext.mockupUri);
+
+  if (direct) return direct;
+
+  if (Array.isArray(ext.attachments)) {
+    for (const att of ext.attachments) {
+      const fromAtt = extractMockupUriFromValue(att);
+      if (fromAtt) return fromAtt;
+    }
+  }
+
+  for (const item of order.items ?? []) {
+    const itemMap = item as unknown as Record<string, unknown>;
+    const fromItem =
+      extractMockupUriFromValue(itemMap.customerMockup) ||
+      extractMockupUriFromValue(itemMap.designMockup) ||
+      extractMockupUriFromValue(itemMap.mockup) ||
+      extractMockupUriFromValue(itemMap.mockupUrl) ||
+      extractMockupUriFromValue(itemMap.mockupImage) ||
+      extractMockupUriFromValue(itemMap.mockupUri);
+    if (fromItem) return fromItem;
+  }
+
+  return '';
+}
+
+function getOrderProgressLabel(
+  order: OrderRecord,
+  normalizedStatus: AllowedOrderStatus
+): string {
+  const ext = order as OrderWithExtrasLike;
+  const explicit =
+    ext.productionProgress ||
+    ext.progressStage ||
+    ext.progressStatus ||
+    ext.progress;
+
+  if (typeof explicit === 'string' && explicit.trim().length > 0) {
+    return explicit.trim();
+  }
+
+  if (normalizedStatus === 'CANCEL') return 'Dibatalkan';
+  if (normalizedStatus === 'SUKSES') return 'Selesai / Siap Kirim';
+  if (normalizedStatus === 'DRAFT') return 'Draft / Menunggu Konfirmasi';
+  return canStartProduction(order)
+    ? 'Siap Cetak DTF & Produksi'
+    : 'Menunggu Cek Pembayaran';
+}
+
 function resolveWaTargetPhone(
   customerPhone?: string,
   fallbackAdminPhone = DEFAULT_WA_NUMBER
@@ -224,6 +339,8 @@ export default function DashboardScreen({
     null
   );
   const [avatarError, setAvatarError] = useState<boolean>(false);
+  const [previewMockup, setPreviewMockup] =
+    useState<MockupPreviewModalState | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const avatarStorageKey = useMemo(
@@ -264,10 +381,16 @@ export default function DashboardScreen({
   const normalizedOrders = useMemo(
     () =>
       safeOrders.map((ord) => {
-        const extOrder = ord as OrderRecord & { isDraft?: boolean };
+        const extOrder = ord as OrderWithExtrasLike;
+        const normalizedStatus = normalizeOrderStatus(
+          ord.status,
+          extOrder.isDraft
+        );
         return {
           order: ord,
-          normalizedStatus: normalizeOrderStatus(ord.status, extOrder.isDraft),
+          normalizedStatus,
+          progressLabel: getOrderProgressLabel(ord, normalizedStatus),
+          mockupUri: getOrderMockupUri(ord),
           creatorAccount: getOrderCreator(ord, operatorName),
         };
       }),
@@ -445,7 +568,7 @@ export default function DashboardScreen({
 
   return (
     <div
-      className="w-full px-4 sm:px-6 lg:px-8 pt-4 flex flex-col gap-4"
+      className="w-full px-4 sm:px-6 lg:px-8 pt-4 pb-6 flex flex-col gap-4"
       style={{ backgroundColor: PND_DASH.canvas }}
     >
       <input
@@ -923,93 +1046,254 @@ export default function DashboardScreen({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
             {filteredEntries
               .slice(0, 6)
-              .map(({ order, normalizedStatus, creatorAccount }) => {
-                const badge = getStatusBadgeStyle(normalizedStatus);
-                const nextSt = getNextStatus(normalizedStatus);
-                const totalQty = (order.items ?? []).reduce(
-                  (sum, it) => sum + (Number(it.qty) || 0),
-                  0
-                );
+              .map(
+                ({
+                  order,
+                  normalizedStatus,
+                  progressLabel,
+                  mockupUri,
+                  creatorAccount,
+                }) => {
+                  const badge = getStatusBadgeStyle(normalizedStatus);
+                  const nextSt = getNextStatus(normalizedStatus);
+                  const totalQty = (order.items ?? []).reduce(
+                    (sum, it) => sum + (Number(it.qty) || 0),
+                    0
+                  );
 
-                return (
-                  <article
-                    key={order.id}
-                    className="rounded-[20px] p-4 border flex flex-col justify-between gap-3 transition hover:shadow-xs"
-                    style={{
-                      backgroundColor: PND_DASH.white,
-                      borderColor: PND_DASH.border,
-                    }}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onSelectOrder?.(order)}
-                      className="text-left flex flex-col gap-2 cursor-pointer w-full"
+                  return (
+                    <article
+                      key={order.id}
+                      className="rounded-[20px] p-4 border flex flex-col justify-between gap-3 transition hover:shadow-xs"
+                      style={{
+                        backgroundColor: PND_DASH.white,
+                        borderColor: PND_DASH.border,
+                      }}
                     >
-                      <div className="flex items-center justify-between gap-2 w-full">
-                        <span
-                          className="text-xs font-extrabold"
-                          style={{ color: PND_DASH.pinkDark }}
-                        >
-                          #{order.id}
-                        </span>
-                        <span
-                          className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full"
-                          style={{
-                            backgroundColor: badge.bg,
-                            color: badge.text,
-                          }}
-                        >
-                          {normalizedStatus}
-                        </span>
-                      </div>
-
-                      <div className="w-full min-w-0">
-                        <div
-                          className="text-sm font-extrabold truncate"
-                          style={{ color: PND_DASH.navy }}
-                        >
-                          {order.customerName || 'Konsumen Umum'}
-                        </div>
-                        <div
-                          className="text-xs truncate mt-0.5 tabular-nums"
-                          style={{ color: PND_DASH.navyMuted }}
-                        >
-                          {totalQty} pcs • {formatRupiah(order.totalSellPrice)}{' '}
-                          • Oleh {creatorAccount}
-                        </div>
-                      </div>
-                    </button>
-
-                    <div className="flex items-center gap-2 flex-wrap pt-2 border-t border-slate-100">
-                      {nextSt && onUpdateOrderStatus && (
-                        <button
-                          type="button"
-                          onClick={() => handleSetOrderStatus(order.id, nextSt)}
-                          className="px-3 py-1.5 rounded-xl text-[11px] font-extrabold text-white cursor-pointer transition hover:opacity-95"
-                          style={{ backgroundColor: PND_DASH.navy }}
-                        >
-                          Tandai {nextSt}
-                        </button>
-                      )}
-
                       <button
                         type="button"
-                        onClick={() => handleSendWhatsApp(order)}
-                        className="px-3 py-1.5 rounded-xl text-[11px] font-extrabold cursor-pointer transition hover:opacity-95"
+                        onClick={() => onSelectOrder?.(order)}
+                        className="text-left flex flex-col gap-2 cursor-pointer w-full"
+                      >
+                        <div className="flex items-center justify-between gap-2 w-full">
+                          <span
+                            className="text-xs font-extrabold"
+                            style={{ color: PND_DASH.pinkDark }}
+                          >
+                            #{order.id}
+                          </span>
+                          <span
+                            className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full"
+                            style={{
+                              backgroundColor: badge.bg,
+                              color: badge.text,
+                            }}
+                          >
+                            {normalizedStatus}
+                          </span>
+                        </div>
+
+                        <div className="w-full min-w-0">
+                          <div
+                            className="text-sm font-extrabold truncate"
+                            style={{ color: PND_DASH.navy }}
+                          >
+                            {order.customerName || 'Konsumen Umum'}
+                          </div>
+                          <div
+                            className="text-xs truncate mt-0.5 tabular-nums"
+                            style={{ color: PND_DASH.navyMuted }}
+                          >
+                            {totalQty} pcs •{' '}
+                            {formatRupiah(order.totalSellPrice)} • Oleh{' '}
+                            {creatorAccount}
+                          </div>
+                        </div>
+                      </button>
+
+                      {/* PROGRESS ORDER & MOCKUP KONSUMEN */}
+                      <div
+                        className="rounded-2xl p-2.5 border flex items-center justify-between gap-2.5"
                         style={{
-                          backgroundColor: PND_DASH.successBg,
-                          color: PND_DASH.successText,
+                          backgroundColor: PND_DASH.canvas,
+                          borderColor: PND_DASH.border,
                         }}
                       >
-                        Kirim WA
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          {mockupUri ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewMockup({
+                                  orderId: order.id,
+                                  customerName:
+                                    order.customerName || 'Konsumen Umum',
+                                  progressLabel,
+                                  uri: mockupUri,
+                                })
+                              }
+                              title="Klik untuk perbesar mockup konsumen"
+                              className="w-11 h-11 rounded-xl overflow-hidden border shrink-0 cursor-pointer bg-white"
+                              style={{ borderColor: PND_DASH.border }}
+                            >
+                              <img
+                                src={mockupUri}
+                                alt={`Mockup ${order.id}`}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          ) : (
+                            <div
+                              className="w-11 h-11 rounded-xl border flex items-center justify-center text-[10px] font-bold shrink-0 text-center px-1"
+                              style={{
+                                backgroundColor: PND_DASH.white,
+                                borderColor: PND_DASH.border,
+                                color: PND_DASH.navyMuted,
+                              }}
+                            >
+                              No Mockup
+                            </div>
+                          )}
+
+                          <div className="min-w-0 flex-1">
+                            <div
+                              className="text-[10px] font-bold uppercase tracking-wide"
+                              style={{ color: PND_DASH.navyMuted }}
+                            >
+                              Status Progress
+                            </div>
+                            <div
+                              className="text-xs font-extrabold truncate"
+                              style={{ color: PND_DASH.navy }}
+                            >
+                              {progressLabel}
+                            </div>
+                            <div
+                              className="text-[11px] truncate"
+                              style={{
+                                color: mockupUri
+                                  ? PND_DASH.pinkDark
+                                  : PND_DASH.navyMuted,
+                              }}
+                            >
+                              {mockupUri
+                                ? 'Mockup konsumen tersedia (klik gambar)'
+                                : 'Belum ada mockup konsumen'}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 flex-wrap pt-2 border-t border-slate-100">
+                        {nextSt && onUpdateOrderStatus && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleSetOrderStatus(order.id, nextSt)
+                            }
+                            className="px-3 py-1.5 rounded-xl text-[11px] font-extrabold text-white cursor-pointer transition hover:opacity-95"
+                            style={{ backgroundColor: PND_DASH.navy }}
+                          >
+                            Tandai {nextSt}
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => onNavigateTab('PROGRESS')}
+                          className="px-3 py-1.5 rounded-xl text-[11px] font-extrabold border cursor-pointer transition hover:opacity-90"
+                          style={{
+                            backgroundColor: PND_DASH.canvas,
+                            borderColor: PND_DASH.border,
+                            color: PND_DASH.navy,
+                          }}
+                        >
+                          Progress
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleSendWhatsApp(order)}
+                          className="px-3 py-1.5 rounded-xl text-[11px] font-extrabold cursor-pointer transition hover:opacity-90"
+                          style={{
+                            backgroundColor: PND_DASH.pinkSoft,
+                            color: PND_DASH.pinkDark,
+                          }}
+                        >
+                          Kirim WA
+                        </button>
+                      </div>
+                    </article>
+                  );
+                }
+              )}
           </div>
         )}
       </section>
+
+      {/* MODAL PREVIEW MOCKUP KONSUMEN */}
+      {previewMockup && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Mockup order ${previewMockup.orderId}`}
+          onClick={() => setPreviewMockup(null)}
+          className="fixed inset-0 z-50 bg-black/70 p-4 flex items-center justify-center"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-[22px] p-4 sm:p-5 border flex flex-col gap-3 shadow-xl"
+            style={{
+              backgroundColor: PND_DASH.white,
+              borderColor: PND_DASH.border,
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div
+                  className="text-xs font-extrabold"
+                  style={{ color: PND_DASH.pinkDark }}
+                >
+                  #{previewMockup.orderId} • {previewMockup.customerName}
+                </div>
+                <div
+                  className="text-xs font-bold truncate"
+                  style={{ color: PND_DASH.navy }}
+                >
+                  Progress: {previewMockup.progressLabel}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setPreviewMockup(null)}
+                className="px-3 py-1.5 rounded-xl text-xs font-extrabold border cursor-pointer shrink-0"
+                style={{
+                  backgroundColor: PND_DASH.canvas,
+                  borderColor: PND_DASH.border,
+                  color: PND_DASH.navy,
+                }}
+              >
+                Tutup ✕
+              </button>
+            </div>
+
+            <div
+              className="w-full max-h-[65vh] rounded-2xl overflow-hidden border flex items-center justify-center"
+              style={{
+                backgroundColor: PND_DASH.canvas,
+                borderColor: PND_DASH.border,
+              }}
+            >
+              <img
+                src={previewMockup.uri}
+                alt={`Mockup konsumen ${previewMockup.orderId}`}
+                className="max-h-[64vh] w-auto max-w-full object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
