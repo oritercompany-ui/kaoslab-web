@@ -15,6 +15,7 @@ import type {
   OrderRecord,
   PricingConfig,
   StockItem,
+  UploadedAssetProof,
   Vendor,
 } from '../../types';
 
@@ -27,6 +28,125 @@ export type DashboardTargetTab =
 
 export type AllowedOrderStatus = 'DRAFT' | 'NEW' | 'SUKSES' | 'CANCEL';
 export type StatusFilter = 'ALL' | AllowedOrderStatus;
+
+export type DtfProductionStageId =
+  | 'ORDER_MASUK'
+  | 'ANTRIAN_DESAIN'
+  | 'ACC_DESAIN'
+  | 'ANTRIAN_PRINT'
+  | 'PRINTING_POWDERING'
+  | 'CUTTING_FILM'
+  | 'PERSIAPAN_BAHAN'
+  | 'HEAT_PRESS'
+  | 'PEELING_FINISHING'
+  | 'QUALITY_CONTROL'
+  | 'PACKING_PELUNASAN'
+  | 'SIAP_KIRIM_AMBIL'
+  | 'SELESAI';
+
+interface DtfStageMeta {
+  id: DtfProductionStageId;
+  stepNumber: number;
+  phaseTitle: string;
+  label: string;
+  progress: number;
+}
+
+const DTF_STAGES: readonly DtfStageMeta[] = [
+  {
+    id: 'ORDER_MASUK',
+    stepNumber: 1,
+    phaseTitle: '1. Pra-Produksi',
+    label: 'Order Masuk / Menunggu Pembayaran',
+    progress: 8,
+  },
+  {
+    id: 'ANTRIAN_DESAIN',
+    stepNumber: 2,
+    phaseTitle: '1. Pra-Produksi',
+    label: 'Antrean Desain & Layouting',
+    progress: 16,
+  },
+  {
+    id: 'ACC_DESAIN',
+    stepNumber: 3,
+    phaseTitle: '1. Pra-Produksi',
+    label: 'ACC Desain / Revisi',
+    progress: 25,
+  },
+  {
+    id: 'ANTRIAN_PRINT',
+    stepNumber: 4,
+    phaseTitle: '2. Cetak DTF',
+    label: 'Antrean Print',
+    progress: 33,
+  },
+  {
+    id: 'PRINTING_POWDERING',
+    stepNumber: 5,
+    phaseTitle: '2. Cetak DTF',
+    label: 'Proses Printing & Powdering',
+    progress: 42,
+  },
+  {
+    id: 'CUTTING_FILM',
+    stepNumber: 6,
+    phaseTitle: '2. Cetak DTF',
+    label: 'Cutting Film',
+    progress: 50,
+  },
+  {
+    id: 'PERSIAPAN_BAHAN',
+    stepNumber: 7,
+    phaseTitle: '3. Pengepresan',
+    label: 'Persiapan Bahan / Kaos',
+    progress: 58,
+  },
+  {
+    id: 'HEAT_PRESS',
+    stepNumber: 8,
+    phaseTitle: '3. Pengepresan',
+    label: 'Proses Heat Press',
+    progress: 67,
+  },
+  {
+    id: 'PEELING_FINISHING',
+    stepNumber: 9,
+    phaseTitle: '3. Pengepresan',
+    label: 'Peeling & Finishing (Post-Press)',
+    progress: 75,
+  },
+  {
+    id: 'QUALITY_CONTROL',
+    stepNumber: 10,
+    phaseTitle: '4. Pasca-Produksi',
+    label: 'Quality Control (QC)',
+    progress: 83,
+  },
+  {
+    id: 'PACKING_PELUNASAN',
+    stepNumber: 11,
+    phaseTitle: '4. Pasca-Produksi',
+    label: 'Packing & Pelunasan',
+    progress: 92,
+  },
+  {
+    id: 'SIAP_KIRIM_AMBIL',
+    stepNumber: 12,
+    phaseTitle: '4. Pasca-Produksi',
+    label: 'Siap Diambil / Dikirim',
+    progress: 96,
+  },
+  {
+    id: 'SELESAI',
+    stepNumber: 13,
+    phaseTitle: '4. Pasca-Produksi',
+    label: 'Selesai',
+    progress: 100,
+  },
+];
+
+const STAGE_STORAGE_KEY = '@kaoslab_order_production_stages_v1';
 
 export interface DashboardScreenProps {
   orders: OrderRecord[];
@@ -46,33 +166,37 @@ export interface DashboardScreenProps {
   ) => void;
 }
 
-type MockupAssetLike = {
-  uri?: string;
+type MockupAssetLike = Partial<UploadedAssetProof> & {
   url?: string;
   dataUrl?: string;
   previewUrl?: string;
-  name?: string;
+  imageUrl?: string;
+  base64?: string;
 };
 
 type OrderWithExtrasLike = OrderRecord & {
   isDraft?: boolean;
+  productionStage?: string;
   productionProgress?: string;
   progressStage?: string;
   progressStatus?: string;
   progress?: string;
+  mockup?: UploadedAssetProof | string | MockupAssetLike | null;
   mockupUrl?: string;
   mockupImage?: string;
   mockupUri?: string;
-  customerMockup?: string | MockupAssetLike;
-  mockup?: string | MockupAssetLike;
-  designMockup?: string | MockupAssetLike;
+  mockupDataUrl?: string;
+  customerMockup?: UploadedAssetProof | string | MockupAssetLike | null;
+  designMockup?: UploadedAssetProof | string | MockupAssetLike | null;
   attachments?: Array<MockupAssetLike & { type?: string; kind?: string }>;
+  mockups?: Array<string | MockupAssetLike>;
 };
 
 interface MockupPreviewModalState {
   orderId: string;
   customerName: string;
-  progressLabel: string;
+  mockupName: string;
+  stageText: string;
   uri: string;
 }
 
@@ -149,6 +273,70 @@ function writePersistedAvatar(storageKey: string, uri: string | null): void {
   } catch {
     // Abaikan error penyimpanan agar UI tetap responsif
   }
+}
+
+function readPersistedStageMap(): Record<string, DtfProductionStageId> {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(STAGE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return parsed as Record<string, DtfProductionStageId>;
+        }
+      }
+    }
+  } catch {
+    // Abaikan error storage
+  }
+  return {};
+}
+
+function getStageMetaById(stageId?: string): DtfStageMeta | null {
+  if (!stageId) return null;
+  return DTF_STAGES.find((s) => s.id === stageId) ?? null;
+}
+
+function inferDefaultStage(
+  _order: OrderRecord,
+  normalizedStatus: AllowedOrderStatus
+): DtfStageMeta {
+  if (normalizedStatus === 'SUKSES') {
+    return DTF_STAGES[DTF_STAGES.length - 1];
+  }
+  if (normalizedStatus === 'DRAFT') {
+    return DTF_STAGES[0];
+  }
+  return DTF_STAGES[1];
+}
+
+function resolveOrderStageMeta(
+  order: OrderRecord,
+  normalizedStatus: AllowedOrderStatus,
+  persistedStages: Record<string, DtfProductionStageId>
+): DtfStageMeta {
+  const ext = order as OrderWithExtrasLike;
+  const fromRecord = getStageMetaById(ext.productionStage);
+  if (fromRecord) return fromRecord;
+
+  const fromStorage = getStageMetaById(persistedStages[order.id]);
+  if (fromStorage) return fromStorage;
+
+  const inferred = inferDefaultStage(order, normalizedStatus);
+  const customLabel =
+    ext.productionProgress ||
+    ext.progressStage ||
+    ext.progressStatus ||
+    ext.progress;
+
+  if (typeof customLabel === 'string' && customLabel.trim().length > 0) {
+    return {
+      ...inferred,
+      label: customLabel.trim(),
+    };
+  }
+
+  return inferred;
 }
 
 function normalizeOrderStatus(
@@ -231,7 +419,8 @@ function extractMockupUriFromValue(val: unknown): string {
       trimmed.startsWith('http://') ||
       trimmed.startsWith('https://') ||
       trimmed.startsWith('blob:') ||
-      trimmed.startsWith('file://')
+      trimmed.startsWith('file://') ||
+      trimmed.startsWith('/')
     ) {
       return trimmed;
     }
@@ -242,68 +431,105 @@ function extractMockupUriFromValue(val: unknown): string {
     return (
       extractMockupUriFromValue(obj.uri) ||
       extractMockupUriFromValue(obj.url) ||
+      extractMockupUriFromValue(obj.imageUrl) ||
       extractMockupUriFromValue(obj.previewUrl) ||
-      extractMockupUriFromValue(obj.dataUrl)
+      extractMockupUriFromValue(obj.dataUrl) ||
+      (typeof obj.base64 === 'string' && obj.base64.trim().length > 0
+        ? obj.base64.startsWith('data:image/')
+          ? obj.base64.trim()
+          : `data:image/png;base64,${obj.base64.trim()}`
+        : '')
     );
   }
   return '';
 }
 
-function getOrderMockupUri(order: OrderRecord): string {
-  const ext = order as OrderWithExtrasLike;
-  const direct =
-    extractMockupUriFromValue(ext.customerMockup) ||
-    extractMockupUriFromValue(ext.designMockup) ||
-    extractMockupUriFromValue(ext.mockup) ||
-    extractMockupUriFromValue(ext.mockupUrl) ||
-    extractMockupUriFromValue(ext.mockupImage) ||
-    extractMockupUriFromValue(ext.mockupUri);
+function extractMockupNameFromValue(val: unknown, fallbackUri: string): string {
+  if (val && typeof val === 'object') {
+    const obj = val as MockupAssetLike;
+    if (typeof obj.name === 'string' && obj.name.trim().length > 0) {
+      return obj.name.trim();
+    }
+  }
+  if (fallbackUri && !fallbackUri.startsWith('data:')) {
+    const clean = fallbackUri.split('?')[0];
+    const last = clean.split('/').pop();
+    if (last && last.trim().length > 0) return last.trim();
+  }
+  return 'Mockup Konsumen';
+}
 
-  if (direct) return direct;
+function getOrderMockupInfo(order: OrderRecord): {
+  uri: string;
+  name: string;
+} {
+  const ext = order as OrderWithExtrasLike;
+  const candidates: unknown[] = [
+    ext.mockup,
+    ext.customerMockup,
+    ext.designMockup,
+    ext.mockupUri,
+    ext.mockupUrl,
+    ext.mockupImage,
+    ext.mockupDataUrl,
+  ];
+
+  for (const cand of candidates) {
+    const uri = extractMockupUriFromValue(cand);
+    if (uri) {
+      return {
+        uri,
+        name: extractMockupNameFromValue(cand, uri),
+      };
+    }
+  }
+
+  if (Array.isArray(ext.mockups)) {
+    for (const m of ext.mockups) {
+      const uri = extractMockupUriFromValue(m);
+      if (uri) {
+        return {
+          uri,
+          name: extractMockupNameFromValue(m, uri),
+        };
+      }
+    }
+  }
 
   if (Array.isArray(ext.attachments)) {
     for (const att of ext.attachments) {
-      const fromAtt = extractMockupUriFromValue(att);
-      if (fromAtt) return fromAtt;
+      const uri = extractMockupUriFromValue(att);
+      if (uri) {
+        return {
+          uri,
+          name: extractMockupNameFromValue(att, uri),
+        };
+      }
     }
   }
 
   for (const item of order.items ?? []) {
     const itemMap = item as unknown as Record<string, unknown>;
-    const fromItem =
-      extractMockupUriFromValue(itemMap.customerMockup) ||
-      extractMockupUriFromValue(itemMap.designMockup) ||
-      extractMockupUriFromValue(itemMap.mockup) ||
-      extractMockupUriFromValue(itemMap.mockupUrl) ||
-      extractMockupUriFromValue(itemMap.mockupImage) ||
-      extractMockupUriFromValue(itemMap.mockupUri);
-    if (fromItem) return fromItem;
+    const itemCandidates: unknown[] = [
+      itemMap.mockup,
+      itemMap.customerMockup,
+      itemMap.designMockup,
+      itemMap.mockupUri,
+      itemMap.mockupUrl,
+      itemMap.mockupImage,
+    ];
+    for (const ic of itemCandidates) {
+      const uri = extractMockupUriFromValue(ic);
+      if (uri) {
+        return {
+          uri,
+          name: extractMockupNameFromValue(ic, uri),
+        };
+      }
+    }
   }
 
-  return '';
-}
-
-function getOrderProgressLabel(
-  order: OrderRecord,
-  normalizedStatus: AllowedOrderStatus
-): string {
-  const ext = order as OrderWithExtrasLike;
-  const explicit =
-    ext.productionProgress ||
-    ext.progressStage ||
-    ext.progressStatus ||
-    ext.progress;
-
-  if (typeof explicit === 'string' && explicit.trim().length > 0) {
-    return explicit.trim();
-  }
-
-  if (normalizedStatus === 'CANCEL') return 'Dibatalkan';
-  if (normalizedStatus === 'SUKSES') return 'Selesai / Siap Kirim';
-  if (normalizedStatus === 'DRAFT') return 'Draft / Menunggu Konfirmasi';
-  return canStartProduction(order)
-    ? 'Siap Cetak DTF & Produksi'
-    : 'Menunggu Cek Pembayaran';
+  return { uri: '', name: '' };
 }
 
 function resolveWaTargetPhone(
@@ -339,9 +565,24 @@ export default function DashboardScreen({
     null
   );
   const [avatarError, setAvatarError] = useState<boolean>(false);
+  const [persistedStages, setPersistedStages] = useState<
+    Record<string, DtfProductionStageId>
+  >(() => readPersistedStageMap());
   const [previewMockup, setPreviewMockup] =
     useState<MockupPreviewModalState | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const syncStageStorage = () => {
+      setPersistedStages(readPersistedStageMap());
+    };
+    window.addEventListener('storage', syncStageStorage);
+    window.addEventListener('focus', syncStageStorage);
+    return () => {
+      window.removeEventListener('storage', syncStageStorage);
+      window.removeEventListener('focus', syncStageStorage);
+    };
+  }, []);
 
   const avatarStorageKey = useMemo(
     () => buildAvatarStorageKey(operatorName),
@@ -386,15 +627,22 @@ export default function DashboardScreen({
           ord.status,
           extOrder.isDraft
         );
+        const stageMeta = resolveOrderStageMeta(
+          ord,
+          normalizedStatus,
+          persistedStages
+        );
+        const mockupInfo = getOrderMockupInfo(ord);
         return {
           order: ord,
           normalizedStatus,
-          progressLabel: getOrderProgressLabel(ord, normalizedStatus),
-          mockupUri: getOrderMockupUri(ord),
+          stageMeta,
+          mockupUri: mockupInfo.uri,
+          mockupName: mockupInfo.name,
           creatorAccount: getOrderCreator(ord, operatorName),
         };
       }),
-    [safeOrders, operatorName]
+    [safeOrders, operatorName, persistedStages]
   );
 
   useEffect(() => {
@@ -1005,7 +1253,7 @@ export default function DashboardScreen({
         </div>
       </section>
 
-      {/* DAFTAR ORDER TERBARU */}
+      {/* DAFTAR ORDER TERBARU + 13 TAHAP PROGRESS DTF + MOCKUP KONSUMEN */}
       <section className="w-full flex flex-col gap-2.5 pt-1">
         <div className="flex items-center justify-between gap-2 px-0.5">
           <h3
@@ -1016,11 +1264,11 @@ export default function DashboardScreen({
           </h3>
           <button
             type="button"
-            onClick={() => onNavigateTab('ORDERS')}
+            onClick={() => onNavigateTab('PROGRESS')}
             className="text-xs font-extrabold cursor-pointer hover:underline"
             style={{ color: PND_DASH.pinkDark }}
           >
-            Kelola semua →
+            Kelola 13 Tahap →
           </button>
         </div>
 
@@ -1043,15 +1291,16 @@ export default function DashboardScreen({
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {filteredEntries
               .slice(0, 6)
               .map(
                 ({
                   order,
                   normalizedStatus,
-                  progressLabel,
+                  stageMeta,
                   mockupUri,
+                  mockupName,
                   creatorAccount,
                 }) => {
                   const badge = getStatusBadgeStyle(normalizedStatus);
@@ -1060,6 +1309,7 @@ export default function DashboardScreen({
                     (sum, it) => sum + (Number(it.qty) || 0),
                     0
                   );
+                  const stageBadgeText = `${stageMeta.stepNumber}/13 • ${stageMeta.label}`;
 
                   return (
                     <article
@@ -1073,7 +1323,7 @@ export default function DashboardScreen({
                       <button
                         type="button"
                         onClick={() => onSelectOrder?.(order)}
-                        className="text-left flex flex-col gap-2 cursor-pointer w-full"
+                        className="text-left flex flex-col gap-1.5 cursor-pointer w-full"
                       >
                         <div className="flex items-center justify-between gap-2 w-full">
                           <span
@@ -1111,7 +1361,63 @@ export default function DashboardScreen({
                         </div>
                       </button>
 
-                      {/* PROGRESS ORDER & MOCKUP KONSUMEN */}
+                      {/* BLOK STATUS PROGRESS ORDERAN (13 TAHAP DTF) */}
+                      <div
+                        className="rounded-2xl p-2.5 border flex flex-col gap-1.5"
+                        style={{
+                          backgroundColor: PND_DASH.canvas,
+                          borderColor: PND_DASH.border,
+                        }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className="text-[10px] font-extrabold uppercase tracking-wide"
+                            style={{ color: PND_DASH.navyMuted }}
+                          >
+                            {stageMeta.phaseTitle}
+                          </span>
+                          <span
+                            className="text-[10px] font-extrabold px-2 py-0.5 rounded-full"
+                            style={{
+                              backgroundColor: PND_DASH.pinkSoft,
+                              color: PND_DASH.pinkDark,
+                            }}
+                          >
+                            {stageMeta.stepNumber}/13 • {stageMeta.progress}%
+                          </span>
+                        </div>
+
+                        <div
+                          className="text-xs font-extrabold"
+                          style={{ color: PND_DASH.navy }}
+                        >
+                          {stageMeta.label}
+                        </div>
+
+                        <div
+                          className="w-full h-1.5 rounded-full overflow-hidden"
+                          style={{ backgroundColor: PND_DASH.navySoft }}
+                        >
+                          <div
+                            className="h-full rounded-full transition-all"
+                            style={{
+                              width: `${
+                                normalizedStatus === 'CANCEL'
+                                  ? 0
+                                  : stageMeta.progress
+                              }%`,
+                              backgroundColor:
+                                normalizedStatus === 'CANCEL'
+                                  ? PND_DASH.dangerText
+                                  : normalizedStatus === 'SUKSES'
+                                    ? PND_DASH.successText
+                                    : PND_DASH.pink,
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      {/* BLOK MOCKUP YANG DIKIRIM KONSUMEN (order.mockup) */}
                       <div
                         className="rounded-2xl p-2.5 border flex items-center justify-between gap-2.5"
                         style={{
@@ -1128,23 +1434,24 @@ export default function DashboardScreen({
                                   orderId: order.id,
                                   customerName:
                                     order.customerName || 'Konsumen Umum',
-                                  progressLabel,
+                                  mockupName,
+                                  stageText: stageBadgeText,
                                   uri: mockupUri,
                                 })
                               }
                               title="Klik untuk perbesar mockup konsumen"
-                              className="w-11 h-11 rounded-xl overflow-hidden border shrink-0 cursor-pointer bg-white"
+                              className="w-12 h-12 rounded-xl overflow-hidden border shrink-0 cursor-pointer bg-white"
                               style={{ borderColor: PND_DASH.border }}
                             >
                               <img
                                 src={mockupUri}
-                                alt={`Mockup ${order.id}`}
+                                alt={mockupName}
                                 className="w-full h-full object-cover"
                               />
                             </button>
                           ) : (
                             <div
-                              className="w-11 h-11 rounded-xl border flex items-center justify-center text-[10px] font-bold shrink-0 text-center px-1"
+                              className="w-12 h-12 rounded-xl border flex items-center justify-center text-[10px] font-extrabold shrink-0 text-center px-1"
                               style={{
                                 backgroundColor: PND_DASH.white,
                                 borderColor: PND_DASH.border,
@@ -1157,31 +1464,49 @@ export default function DashboardScreen({
 
                           <div className="min-w-0 flex-1">
                             <div
-                              className="text-[10px] font-bold uppercase tracking-wide"
+                              className="text-[10px] font-extrabold uppercase tracking-wide"
                               style={{ color: PND_DASH.navyMuted }}
                             >
-                              Status Progress
+                              Mockup Konsumen
                             </div>
                             <div
-                              className="text-xs font-extrabold truncate"
-                              style={{ color: PND_DASH.navy }}
-                            >
-                              {progressLabel}
-                            </div>
-                            <div
-                              className="text-[11px] truncate"
+                              className="text-xs font-bold truncate"
                               style={{
                                 color: mockupUri
-                                  ? PND_DASH.pinkDark
+                                  ? PND_DASH.navy
                                   : PND_DASH.navyMuted,
                               }}
                             >
                               {mockupUri
-                                ? 'Mockup konsumen tersedia (klik gambar)'
-                                : 'Belum ada mockup konsumen'}
+                                ? mockupName
+                                : 'Belum ada mockup dikirim'}
                             </div>
                           </div>
                         </div>
+
+                        {mockupUri && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewMockup({
+                                orderId: order.id,
+                                customerName:
+                                  order.customerName || 'Konsumen Umum',
+                                mockupName,
+                                stageText: stageBadgeText,
+                                uri: mockupUri,
+                              })
+                            }
+                            className="px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold border shrink-0 cursor-pointer"
+                            style={{
+                              backgroundColor: PND_DASH.white,
+                              borderColor: PND_DASH.border,
+                              color: PND_DASH.pinkDark,
+                            }}
+                          >
+                            Lihat Mockup
+                          </button>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-2 flex-wrap pt-2 border-t border-slate-100">
@@ -1260,7 +1585,7 @@ export default function DashboardScreen({
                   className="text-xs font-bold truncate"
                   style={{ color: PND_DASH.navy }}
                 >
-                  Progress: {previewMockup.progressLabel}
+                  {previewMockup.mockupName} • {previewMockup.stageText}
                 </div>
               </div>
 
@@ -1287,7 +1612,7 @@ export default function DashboardScreen({
             >
               <img
                 src={previewMockup.uri}
-                alt={`Mockup konsumen ${previewMockup.orderId}`}
+                alt={previewMockup.mockupName}
                 className="max-h-[64vh] w-auto max-w-full object-contain"
               />
             </div>
