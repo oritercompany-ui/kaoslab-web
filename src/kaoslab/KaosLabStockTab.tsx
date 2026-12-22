@@ -43,7 +43,6 @@ export interface KaosLabStockTabProps {
 }
 
 type StockEntry = StockItem & {
-  shirtType?: string;
   unitPrice?: number;
 };
 
@@ -138,19 +137,6 @@ function normalizeSizeCode(raw: string): SizeCode {
   return matched ?? 'L';
 }
 
-function resolveShirtType(product?: Product, rawType?: string): string {
-  const cleanRaw = String(rawType ?? '').trim();
-  if (cleanRaw) return cleanRaw;
-  if (product) {
-    const p = product as unknown as Record<string, unknown>;
-    const candidate = String(
-      p.category ?? p.type ?? p.fabric ?? p.shirtType ?? ''
-    ).trim();
-    if (candidate) return candidate;
-  }
-  return 'Kaos Reguler';
-}
-
 function mapRemoteStocksToEntries(remoteStocks: StockItem[]): StockEntry[] {
   return remoteStocks.map((row) => {
     const r = row as unknown as Record<string, unknown>;
@@ -159,9 +145,6 @@ function mapRemoteStocksToEntries(remoteStocks: StockItem[]): StockEntry[] {
       productId: String(r.productId ?? r.product_id ?? ''),
       productName: String(
         r.productName ?? r.skuLabel ?? r.sku_label ?? r.id ?? 'Produk'
-      ),
-      shirtType: String(
-        r.shirtType ?? r.shirt_type ?? r.category ?? 'Kaos Reguler'
       ),
       color: String(r.color ?? r.colorName ?? r.color_name ?? 'Hitam'),
       size: normalizeSizeCode(String(r.size ?? r.sizeCode ?? r.size_code ?? 'L')),
@@ -212,7 +195,6 @@ export default function KaosLabStockTab({
   onSendStockToOrderScreen,
 }: KaosLabStockTabProps) {
   const [stockProdId, setStockProdId] = useState<string>('');
-  const [shirtTypeInput] = useState<string>('');
   const [stockColor, setStockColor] = useState<string>('');
   const [stockSize, setStockSize] = useState<string>('');
   const [stockDeltaInput, setStockDeltaInput] = useState<string>('');
@@ -224,7 +206,6 @@ export default function KaosLabStockTab({
 
   // State CRUD Edit pada item list stok
   const [editingStockId, setEditingStockId] = useState<string | null>(null);
-  const [editShirtType, setEditShirtType] = useState<string>('');
   const [editColor, setEditColor] = useState<string>('');
   const [editSize, setEditSize] = useState<SizeCode>('L');
   const [editQtyInput, setEditQtyInput] = useState<string>('0');
@@ -271,9 +252,8 @@ export default function KaosLabStockTab({
       await syncStockItemToSupabase(
         {
           ...item,
-          shirtType: item.shirtType || 'Kaos Reguler',
           unitPrice: Number(item.unitPrice) || 0,
-          skuLabel: `${item.productName} - ${item.shirtType || 'Kaos Reguler'} (${item.color} ${item.size})`,
+          skuLabel: `${item.productName} (${item.color} ${item.size})`,
           qtyOnHand: item.quantity,
         } as unknown as StockItem,
         syncOpts
@@ -285,7 +265,7 @@ export default function KaosLabStockTab({
             id: `PUR-${Date.now().toString().slice(-6)}`,
             stockId: item.id,
             productId: item.id,
-            itemName: `${item.productName} - ${item.shirtType || 'Kaos Reguler'} (${item.color} ${item.size})`,
+            itemName: `${item.productName} (${item.color} ${item.size})`,
             sizeCode: item.size,
             colorName: item.color,
             qtyBought: deltaQty,
@@ -343,11 +323,6 @@ export default function KaosLabStockTab({
     [products, stockProdId]
   );
 
-  const effectiveShirtType = useMemo(
-    () => resolveShirtType(stockProduct, shirtTypeInput),
-    [stockProduct, shirtTypeInput]
-  );
-
   const selectedColor = useMemo(
     () => stockColor.trim() || DEFAULT_COLORS[0] || 'Hitam',
     [stockColor]
@@ -376,18 +351,12 @@ export default function KaosLabStockTab({
     if (!stockProduct) return;
     if (selectedStockQty <= 0) {
       setStockAlertNotice(
-        `Stok kosong: ${stockProduct.name} (${effectiveShirtType}) • Warna ${selectedColor} • Size ${selectedSize} (0 pcs).`
+        `Stok kosong: ${stockProduct.name} • Warna ${selectedColor} • Size ${selectedSize} (0 pcs).`
       );
     } else {
       setStockAlertNotice('');
     }
-  }, [
-    stockProduct,
-    effectiveShirtType,
-    selectedColor,
-    selectedSize,
-    selectedStockQty,
-  ]);
+  }, [stockProduct, selectedColor, selectedSize, selectedStockQty]);
 
   const handlePullFromSupabase = useCallback(async () => {
     if (isSyncing) return;
@@ -516,7 +485,6 @@ export default function KaosLabStockTab({
       return;
     }
 
-    const cleanShirtType = resolveShirtType(targetProduct, shirtTypeInput);
     const cleanColor = stockColor.trim() || DEFAULT_COLORS[0] || 'Hitam';
     const cleanSize = normalizeSizeCode(stockSize || 'L');
     const delta = parseNum(stockDeltaInput, 0);
@@ -534,8 +502,6 @@ export default function KaosLabStockTab({
     const idx = currentList.findIndex(
       (s) =>
         s.productId === targetProduct.id &&
-        (s.shirtType ?? '').trim().toLowerCase() ===
-          cleanShirtType.toLowerCase() &&
         s.color.trim().toLowerCase() === cleanColor.toLowerCase() &&
         s.size === cleanSize
     );
@@ -550,7 +516,6 @@ export default function KaosLabStockTab({
         inputPrice > 0 ? inputPrice : Number(current.unitPrice ?? 0);
       targetStock = {
         ...current,
-        shirtType: cleanShirtType,
         quantity: nextQty,
         unitPrice: nextUnitPrice,
         updatedAt: nowIso,
@@ -566,7 +531,6 @@ export default function KaosLabStockTab({
           .slice(2, 5)}`,
         productId: targetProduct.id,
         productName: targetProduct.name,
-        shirtType: cleanShirtType,
         color: cleanColor,
         size: cleanSize,
         quantity: nextQty,
@@ -584,13 +548,13 @@ export default function KaosLabStockTab({
     setPurchaseUnitPriceInput('');
 
     setStatusBanner(
-      `Menyimpan ke Supabase: ${targetStock.productName} (${targetStock.shirtType}) • ${targetStock.color} • Size ${targetStock.size} • ${targetStock.quantity} pcs...`
+      `Menyimpan ke Supabase: ${targetStock.productName} • ${targetStock.color} • Size ${targetStock.size} • ${targetStock.quantity} pcs...`
     );
 
     try {
       await persistStockItemToSupabase(targetStock, delta, nowIso);
       setStatusBanner(
-        `Tersimpan di Supabase: ${targetStock.productName} (${targetStock.shirtType}) • ${targetStock.color} • Size ${targetStock.size} • ${formatRupiah(targetStock.unitPrice ?? 0)} • ${targetStock.quantity} pcs.`
+        `Tersimpan di Supabase: ${targetStock.productName} • ${targetStock.color} • Size ${targetStock.size} • ${formatRupiah(targetStock.unitPrice ?? 0)} • ${targetStock.quantity} pcs.`
       );
     } catch (err) {
       setStatusBanner(
@@ -601,7 +565,6 @@ export default function KaosLabStockTab({
     }
   }, [
     stockProduct,
-    shirtTypeInput,
     stockColor,
     stockSize,
     stockDeltaInput,
@@ -612,7 +575,6 @@ export default function KaosLabStockTab({
 
   const handleStartEditStock = useCallback((item: StockEntry) => {
     setEditingStockId(item.id);
-    setEditShirtType(item.shirtType || 'Kaos Reguler');
     setEditColor(item.color || 'Hitam');
     setEditSize(normalizeSizeCode(item.size));
     setEditQtyInput(String(item.quantity ?? 0));
@@ -625,7 +587,6 @@ export default function KaosLabStockTab({
 
   const handleSaveEditStock = useCallback(
     async (stockId: string) => {
-      const cleanType = editShirtType.trim() || 'Kaos Reguler';
       const cleanColor = editColor.trim() || DEFAULT_COLORS[0] || 'Hitam';
       const cleanSize = normalizeSizeCode(editSize);
       const nextQty = Math.max(0, parseNum(editQtyInput, 0));
@@ -637,7 +598,6 @@ export default function KaosLabStockTab({
         if (item.id !== stockId) return item;
         updatedItem = {
           ...item,
-          shirtType: cleanType,
           color: cleanColor,
           size: cleanSize,
           quantity: nextQty,
@@ -653,12 +613,12 @@ export default function KaosLabStockTab({
       if (updatedItem) {
         const itemRef = updatedItem as StockEntry;
         setStatusBanner(
-          `Menyimpan perubahan ke Supabase: ${itemRef.productName} (${itemRef.shirtType})...`
+          `Menyimpan perubahan ke Supabase: ${itemRef.productName}...`
         );
         try {
           await persistStockItemToSupabase(itemRef, undefined, nowIso);
           setStatusBanner(
-            `Edit tersimpan di Supabase: ${itemRef.productName} (${itemRef.shirtType}) • ${itemRef.color} • Size ${itemRef.size} • ${formatRupiah(itemRef.unitPrice ?? 0)} • ${itemRef.quantity} pcs.`
+            `Edit tersimpan di Supabase: ${itemRef.productName} • ${itemRef.color} • Size ${itemRef.size} • ${formatRupiah(itemRef.unitPrice ?? 0)} • ${itemRef.quantity} pcs.`
           );
         } catch (err) {
           setStatusBanner(
@@ -670,7 +630,6 @@ export default function KaosLabStockTab({
       }
     },
     [
-      editShirtType,
       editColor,
       editSize,
       editQtyInput,
@@ -699,7 +658,7 @@ export default function KaosLabStockTab({
         target
           ? `Stok dihapus (${
               deletedFromSb ? 'tersinkron Supabase' : 'lokal'
-            }): ${target.productName} (${target.shirtType ?? 'Kaos Reguler'}) • ${target.color} • Size ${target.size}.`
+            }): ${target.productName} • ${target.color} • Size ${target.size}.`
           : 'Item stok dihapus dari list.'
       );
     },
@@ -818,7 +777,7 @@ export default function KaosLabStockTab({
             1. Pilih Nama Kaos
           </span>
           <span className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
-            Klik nama kaos lalu isi jenisnya, warna, size, jumlah, dan harga.
+            Klik nama kaos lalu isi warna, size, jumlah, dan harga.
           </span>
         </div>
 
@@ -844,17 +803,14 @@ export default function KaosLabStockTab({
           })}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-          <div className="flex flex-col gap-1">   
-          </div>
-
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           <div className="flex flex-col gap-1">
             <label
               htmlFor="kaoslab-stock-color"
               className="text-xs font-bold"
               style={{ color: PND_ADMIN.navy }}
             >
-              3. Warna
+              2. Warna
             </label>
             <input
               id="kaoslab-stock-color"
@@ -880,7 +836,7 @@ export default function KaosLabStockTab({
               className="text-xs font-bold"
               style={{ color: PND_ADMIN.navy }}
             >
-              4. Size
+              3. Size
             </label>
             <select
               id="kaoslab-stock-size"
@@ -911,7 +867,7 @@ export default function KaosLabStockTab({
               className="text-xs font-bold"
               style={{ color: PND_ADMIN.navy }}
             >
-              5. Jumlah (+/- Qty)
+              4. Jumlah (+/- Qty)
             </label>
             <input
               id="kaoslab-stock-delta"
@@ -939,7 +895,7 @@ export default function KaosLabStockTab({
             className="text-xs font-bold"
             style={{ color: PND_ADMIN.navy }}
           >
-            6. Harga Satuan (Rp)
+            5. Harga Satuan (Rp)
           </label>
           <input
             id="kaoslab-stock-unit-price"
@@ -1068,7 +1024,6 @@ export default function KaosLabStockTab({
           {localStocks.map((st) => {
             const isEmpty = (Number(st.quantity) || 0) <= 0;
             const isEditing = editingStockId === st.id;
-            const itemShirtType = st.shirtType || 'Kaos Reguler';
             const itemPrice = Number(st.unitPrice) || 0;
 
             return (
@@ -1088,19 +1043,7 @@ export default function KaosLabStockTab({
                     >
                       Edit Stok: {st.productName}
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                      <input
-                        type="text"
-                        value={editShirtType}
-                        onChange={(e) => setEditShirtType(e.target.value)}
-                        placeholder="Jenis kaos"
-                        className="rounded-xl px-3 py-2 text-xs border outline-none"
-                        style={{
-                          backgroundColor: PND_ADMIN.white,
-                          borderColor: PND_ADMIN.border,
-                          color: PND_ADMIN.navy,
-                        }}
-                      />
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <input
                         type="text"
                         value={editColor}
@@ -1193,7 +1136,7 @@ export default function KaosLabStockTab({
                           className="text-xs font-extrabold"
                           style={{ color: PND_ADMIN.navy }}
                         >
-                          {st.productName} • Jenis: {itemShirtType}
+                          {st.productName}
                         </span>
                         <span
                           className="text-[10px] font-extrabold px-2 py-0.5 rounded-full"
