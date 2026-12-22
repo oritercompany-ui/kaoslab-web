@@ -75,6 +75,57 @@ const SIZE_OPTIONS = [
   '6XL',
 ] as const satisfies readonly SizeCode[];
 
+const STOCK_LOCAL_KEY = 'kaoslab_stock_entries_v2';
+let memoryFallbackStocks: StockEntry[] = [];
+
+function resolveSupabaseConfig(
+  supabaseUrl?: string,
+  supabaseAnonKey?: string
+): { url: string; anonKey: string } {
+  const envUrl =
+    typeof import.meta !== 'undefined' && import.meta.env
+      ? String(import.meta.env.VITE_SUPABASE_URL ?? '')
+      : '';
+  const envKey =
+    typeof import.meta !== 'undefined' && import.meta.env
+      ? String(import.meta.env.VITE_SUPABASE_ANON_KEY ?? '')
+      : '';
+
+  return {
+    url: (supabaseUrl || envUrl).trim().replace(/\/+$/, ''),
+    anonKey: (supabaseAnonKey || envKey).trim(),
+  };
+}
+
+function readLocalStocks(): StockEntry[] {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(STOCK_LOCAL_KEY);
+      if (raw !== null) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          memoryFallbackStocks = parsed;
+          return parsed;
+        }
+      }
+    }
+  } catch {
+    // Fallback ke memori jika localStorage tidak tersedia
+  }
+  return memoryFallbackStocks;
+}
+
+function writeLocalStocks(items: StockEntry[]): void {
+  memoryFallbackStocks = items;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(STOCK_LOCAL_KEY, JSON.stringify(items));
+    }
+  } catch {
+    // Abaikan error penyimpanan browser
+  }
+}
+
 function parseNum(input: string, fallback = 0): number {
   const cleaned = input.replace(/[^\d-]/g, '');
   const n = Number(cleaned);
@@ -98,6 +149,55 @@ function resolveShirtType(product?: Product, rawType?: string): string {
     if (candidate) return candidate;
   }
   return 'Kaos Reguler';
+}
+
+function mapRemoteStocksToEntries(remoteStocks: StockItem[]): StockEntry[] {
+  return remoteStocks.map((row) => {
+    const r = row as unknown as Record<string, unknown>;
+    return {
+      ...row,
+      productId: String(r.productId ?? r.product_id ?? ''),
+      productName: String(
+        r.productName ?? r.skuLabel ?? r.sku_label ?? r.id ?? 'Produk'
+      ),
+      shirtType: String(
+        r.shirtType ?? r.shirt_type ?? r.category ?? 'Kaos Reguler'
+      ),
+      color: String(r.color ?? r.colorName ?? r.color_name ?? 'Hitam'),
+      size: normalizeSizeCode(String(r.size ?? r.sizeCode ?? r.size_code ?? 'L')),
+      quantity: Number(r.quantity ?? r.qtyOnHand ?? r.qty_on_hand ?? 0),
+      unitPrice: Number(r.unitPrice ?? r.unit_price ?? 0),
+    };
+  });
+}
+
+async function deleteStockFromSupabaseDirect(
+  stockId: string,
+  url: string,
+  anonKey: string
+): Promise<boolean> {
+  if (!url || !anonKey) return false;
+  const tables = ['kaoslab_stocks', 'stocks', 'stock_items'];
+  for (const table of tables) {
+    try {
+      const res = await fetch(
+        `${url}/rest/v1/${table}?id=eq.${encodeURIComponent(stockId)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            apikey: anonKey,
+            Authorization: `Bearer ${anonKey}`,
+            'Content-Type': 'application/json',
+            Prefer: 'return=minimal',
+          },
+        }
+      );
+      if (res.ok) return true;
+    } catch {
+      // Coba nama tabel berikutnya jika belum cocok
+    }
+  }
+  return false;
 }
 
 export default function KaosLabStockTab({
@@ -130,26 +230,113 @@ export default function KaosLabStockTab({
   const [editQtyInput, setEditQtyInput] = useState<string>('0');
   const [editPriceInput, setEditPriceInput] = useState<string>('0');
 
-  const hasClearedInitialRef = useRef<boolean>(false);
-  const latestStocksRef = useRef<StockEntry[]>(stocks as StockEntry[]);
-  useEffect(() => {
-    latestStocksRef.current = stocks as StockEntry[];
-  }, [stocks]);
-
-  // Kosongkan stok di awal saat komponen pertama kali dimuat
-  useEffect(() => {
-    if (!hasClearedInitialRef.current) {
-      hasClearedInitialRef.current = true;
-      latestStocksRef.current = [];
-      onChangeStocks([]);
-      setStatusBanner('Stok awal dikosongkan. Silakan tambah stok kaos baru.');
+  const [localStocks, setLocalStocks] = useState<StockEntry[]>(() => {
+    if (Array.isArray(stocks) && stocks.length > 0) {
+      return stocks as StockEntry[];
     }
-  }, [onChangeStocks]);
+    return readLocalStocks();
+  });
+
+  const latestStocksRef = useRef<StockEntry[]>(localStocks);
+  useEffect(() => {
+    latestStocksRef.current = localStocks;
+  }, [localStocks]);
+
+  const resolvedSb = useMemo(
+    () => resolveSupabaseConfig(supabaseUrl, supabaseAnonKey),
+    [supabaseUrl, supabaseAnonKey]
+  );
 
   const syncOpts = useMemo(
-    () => ({ supabaseUrl, supabaseAnonKey, operatorName }),
-    [supabaseUrl, supabaseAnonKey, operatorName]
+    () => ({
+      supabaseUrl: resolvedSb.url || undefined,
+      supabaseAnonKey: resolvedSb.anonKey || undefined,
+      operatorName,
+    }),
+    [resolvedSb.url, resolvedSb.anonKey, operatorName]
   );
+
+  const commitStocks = useCallback(
+    (nextList: StockEntry[]) => {
+      latestStocksRef.current = nextList;
+      setLocalStocks(nextList);
+      writeLocalStocks(nextList);
+      onChangeStocks(nextList);
+    },
+    [onChangeStocks]
+  );
+
+  const persistStockItemToSupabase = useCallback(
+    async (item: StockEntry, deltaQty?: number, purchasedAtIso?: string) => {
+      await syncStockItemToSupabase(
+        {
+          ...item,
+          shirtType: item.shirtType || 'Kaos Reguler',
+          unitPrice: Number(item.unitPrice) || 0,
+          skuLabel: `${item.productName} - ${item.shirtType || 'Kaos Reguler'} (${item.color} ${item.size})`,
+          qtyOnHand: item.quantity,
+        } as unknown as StockItem,
+        syncOpts
+      );
+
+      if (typeof deltaQty === 'number' && deltaQty > 0) {
+        await syncStockPurchaseToSupabase(
+          {
+            id: `PUR-${Date.now().toString().slice(-6)}`,
+            stockId: item.id,
+            productId: item.id,
+            itemName: `${item.productName} - ${item.shirtType || 'Kaos Reguler'} (${item.color} ${item.size})`,
+            sizeCode: item.size,
+            colorName: item.color,
+            qtyBought: deltaQty,
+            unitPrice: Number(item.unitPrice) || 0,
+            purchasedAt: purchasedAtIso || new Date().toISOString(),
+            createdBy: operatorName,
+          },
+          syncOpts
+        );
+      }
+    },
+    [syncOpts, operatorName]
+  );
+
+  // Load awal otomatis dari Supabase saat komponen mount
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const { stocks: remoteStocks } =
+          await pullStockDataFromSupabase(syncOpts);
+        if (!active) return;
+        if (Array.isArray(remoteStocks) && remoteStocks.length > 0) {
+          const normalized = mapRemoteStocksToEntries(remoteStocks);
+          commitStocks(normalized);
+          setStatusBanner(
+            `Terhubung ke Supabase: ${normalized.length} data stok dimuat.`
+          );
+        } else if (latestStocksRef.current.length > 0) {
+          onChangeStocks(latestStocksRef.current);
+        }
+      } catch {
+        if (!active) return;
+        if (latestStocksRef.current.length > 0) {
+          onChangeStocks(latestStocksRef.current);
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncOpts.supabaseUrl, syncOpts.supabaseAnonKey]);
+
+  useEffect(() => {
+    if (Array.isArray(stocks) && stocks.length > 0) {
+      latestStocksRef.current = stocks as StockEntry[];
+      setLocalStocks(stocks as StockEntry[]);
+      writeLocalStocks(stocks as StockEntry[]);
+    }
+  }, [stocks]);
 
   const stockProduct = useMemo(
     () => products.find((p) => p.id === stockProdId) ?? products[0],
@@ -174,14 +361,14 @@ export default function KaosLabStockTab({
   const matchedSelectedStock = useMemo(() => {
     if (!stockProduct) return null;
     return (
-      (stocks as StockEntry[]).find(
+      localStocks.find(
         (s) =>
           s.productId === stockProduct.id &&
           s.color.trim().toLowerCase() === selectedColor.toLowerCase() &&
           s.size === selectedSize
       ) ?? null
     );
-  }, [stocks, stockProduct, selectedColor, selectedSize]);
+  }, [localStocks, stockProduct, selectedColor, selectedSize]);
 
   const selectedStockQty = matchedSelectedStock?.quantity ?? 0;
 
@@ -209,29 +396,10 @@ export default function KaosLabStockTab({
     try {
       const { stocks: remoteStocks } = await pullStockDataFromSupabase(syncOpts);
       if (remoteStocks && remoteStocks.length > 0) {
-        const normalized: StockEntry[] = remoteStocks.map((row) => {
-          const r = row as unknown as Record<string, unknown>;
-          return {
-            ...row,
-            productId: String(r.productId ?? r.product_id ?? ''),
-            productName: String(
-              r.productName ?? r.skuLabel ?? r.sku_label ?? r.id ?? 'Produk'
-            ),
-            shirtType: String(
-              r.shirtType ?? r.shirt_type ?? r.category ?? 'Kaos Reguler'
-            ),
-            color: String(r.color ?? r.colorName ?? r.color_name ?? 'Hitam'),
-            size: normalizeSizeCode(
-              String(r.size ?? r.sizeCode ?? r.size_code ?? 'L')
-            ),
-            quantity: Number(r.quantity ?? r.qtyOnHand ?? r.qty_on_hand ?? 0),
-            unitPrice: Number(r.unitPrice ?? r.unit_price ?? 0),
-          };
-        });
-        latestStocksRef.current = normalized;
-        onChangeStocks(normalized);
+        const normalized = mapRemoteStocksToEntries(remoteStocks);
+        commitStocks(normalized);
         setStatusBanner(
-          `Sinkron berhasil: ${normalized.length} data stok dimuat dari database.`
+          `Sinkron berhasil: ${normalized.length} data stok dimuat dari Supabase.`
         );
       } else {
         setStatusBanner(
@@ -247,7 +415,7 @@ export default function KaosLabStockTab({
     } finally {
       setIsSyncing(false);
     }
-  }, [isSyncing, syncOpts, onChangeStocks]);
+  }, [isSyncing, syncOpts, commitStocks]);
 
   useEffect(() => {
     if (
@@ -275,15 +443,15 @@ export default function KaosLabStockTab({
     () =>
       getStockPurchaseRecommendations({
         items: activeOrderItemsForStockCheck,
-        stocks,
+        stocks: localStocks,
       }),
-    [activeOrderItemsForStockCheck, stocks]
+    [activeOrderItemsForStockCheck, localStocks]
   );
 
   const handleSendToOrderScreen = useCallback(
     (payload: StockToOrderPayload) => {
       const matched =
-        (stocks as StockEntry[]).find(
+        localStocks.find(
           (s) =>
             (payload.stockId && s.id === payload.stockId) ||
             (s.productId === payload.productId &&
@@ -305,19 +473,23 @@ export default function KaosLabStockTab({
       if (availableStock <= 0) {
         const msg = `Pemberitahuan Order: Stok ${payload.productName} (${payload.color}, Size ${payload.size}) KOSONG (0 pcs)!`;
         setStockAlertNotice(msg);
-        window.dispatchEvent(
-          new CustomEvent('kaoslab:stock-alert', {
-            detail: { ...enrichedPayload, message: msg },
-          })
-        );
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('kaoslab:stock-alert', {
+              detail: { ...enrichedPayload, message: msg },
+            })
+          );
+        }
       } else if (payload.qty > availableStock) {
         const msg = `Pemberitahuan Order: Qty ${payload.qty} pcs melebihi stok tersedia (${availableStock} pcs) untuk ${payload.productName} (${payload.color}, Size ${payload.size}).`;
         setStockAlertNotice(msg);
-        window.dispatchEvent(
-          new CustomEvent('kaoslab:stock-alert', {
-            detail: { ...enrichedPayload, message: msg },
-          })
-        );
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('kaoslab:stock-alert', {
+              detail: { ...enrichedPayload, message: msg },
+            })
+          );
+        }
       } else {
         setStockAlertNotice('');
       }
@@ -333,10 +505,10 @@ export default function KaosLabStockTab({
           : `Siap dikirim ke OrderScreen: ${payload.productName} (${payload.color}, ${payload.size}) x${payload.qty} pcs (Stok tersedia: ${availableStock} pcs).`
       );
     },
-    [stocks, onSendStockToOrderScreen]
+    [localStocks, onSendStockToOrderScreen]
   );
 
-  // CREATE / UPDATE (Tambah ke list di bawah saat ditambah)
+  // CREATE / UPDATE (Tambah ke list di bawah & simpan ke Supabase)
   const handleAdjustStock = useCallback(async () => {
     const targetProduct = stockProduct;
     if (!targetProduct) {
@@ -389,7 +561,9 @@ export default function KaosLabStockTab({
     } else {
       const nextQty = Math.max(0, delta);
       targetStock = {
-        id: `STK-${Date.now().toString().slice(-5)}`,
+        id: `STK-${Date.now().toString().slice(-5)}-${Math.random()
+          .toString(36)
+          .slice(2, 5)}`,
         productId: targetProduct.id,
         productName: targetProduct.name,
         shirtType: cleanShirtType,
@@ -399,12 +573,10 @@ export default function KaosLabStockTab({
         unitPrice: inputPrice,
         updatedAt: nowIso,
       };
-      // Append ke bawah list agar penambahan stok berurutan ke bawah
       nextStocks = [...currentList, targetStock];
     }
 
-    latestStocksRef.current = nextStocks;
-    onChangeStocks(nextStocks);
+    commitStocks(nextStocks);
 
     setStockColor('');
     setStockSize('');
@@ -412,39 +584,17 @@ export default function KaosLabStockTab({
     setPurchaseUnitPriceInput('');
 
     setStatusBanner(
-      `Ditambahkan ke list: ${targetStock.productName} (${targetStock.shirtType}) • ${targetStock.color} • Size ${targetStock.size} • ${formatRupiah(targetStock.unitPrice ?? 0)} • ${targetStock.quantity} pcs.`
+      `Menyimpan ke Supabase: ${targetStock.productName} (${targetStock.shirtType}) • ${targetStock.color} • Size ${targetStock.size} • ${targetStock.quantity} pcs...`
     );
 
     try {
-      await syncStockItemToSupabase(
-        {
-          ...targetStock,
-          skuLabel: `${targetStock.productName} - ${targetStock.shirtType} (${targetStock.color} ${targetStock.size})`,
-          qtyOnHand: targetStock.quantity,
-        } as unknown as StockItem,
-        syncOpts
+      await persistStockItemToSupabase(targetStock, delta, nowIso);
+      setStatusBanner(
+        `Tersimpan di Supabase: ${targetStock.productName} (${targetStock.shirtType}) • ${targetStock.color} • Size ${targetStock.size} • ${formatRupiah(targetStock.unitPrice ?? 0)} • ${targetStock.quantity} pcs.`
       );
-
-      if (delta > 0) {
-        await syncStockPurchaseToSupabase(
-          {
-            id: `PUR-${Date.now().toString().slice(-6)}`,
-            stockId: targetStock.id,
-            productId: targetStock.id,
-            itemName: `${targetStock.productName} - ${targetStock.shirtType} (${targetStock.color} ${targetStock.size})`,
-            sizeCode: cleanSize,
-            colorName: cleanColor,
-            qtyBought: delta,
-            unitPrice: targetStock.unitPrice ?? 0,
-            purchasedAt: nowIso,
-            createdBy: operatorName,
-          },
-          syncOpts
-        );
-      }
     } catch (err) {
       setStatusBanner(
-        `Stok masuk ke list (${targetStock.quantity} pcs), namun sync DB gagal: ${
+        `Tersimpan lokal (${targetStock.quantity} pcs), gagal simpan ke Supabase: ${
           err instanceof Error ? err.message : 'Kesalahan jaringan/DB.'
         }`
       );
@@ -456,12 +606,10 @@ export default function KaosLabStockTab({
     stockSize,
     stockDeltaInput,
     purchaseUnitPriceInput,
-    onChangeStocks,
-    syncOpts,
-    operatorName,
+    commitStocks,
+    persistStockItemToSupabase,
   ]);
 
-  // Mulai edit item stok di list
   const handleStartEditStock = useCallback((item: StockEntry) => {
     setEditingStockId(item.id);
     setEditShirtType(item.shirtType || 'Kaos Reguler');
@@ -475,7 +623,6 @@ export default function KaosLabStockTab({
     setEditingStockId(null);
   }, []);
 
-  // Simpan hasil edit item stok (UPDATE CRUD)
   const handleSaveEditStock = useCallback(
     async (stockId: string) => {
       const cleanType = editShirtType.trim() || 'Kaos Reguler';
@@ -500,67 +647,94 @@ export default function KaosLabStockTab({
         return updatedItem;
       });
 
-      latestStocksRef.current = nextStocks;
-      onChangeStocks(nextStocks);
+      commitStocks(nextStocks);
       setEditingStockId(null);
 
       if (updatedItem) {
         const itemRef = updatedItem as StockEntry;
         setStatusBanner(
-          `Stok diperbarui: ${itemRef.productName} (${itemRef.shirtType}) • ${itemRef.color} • Size ${itemRef.size} • ${formatRupiah(itemRef.unitPrice ?? 0)} • ${itemRef.quantity} pcs.`
+          `Menyimpan perubahan ke Supabase: ${itemRef.productName} (${itemRef.shirtType})...`
         );
         try {
-          await syncStockItemToSupabase(
-            {
-              ...itemRef,
-              skuLabel: `${itemRef.productName} - ${itemRef.shirtType} (${itemRef.color} ${itemRef.size})`,
-              qtyOnHand: itemRef.quantity,
-            } as unknown as StockItem,
-            syncOpts
+          await persistStockItemToSupabase(itemRef, undefined, nowIso);
+          setStatusBanner(
+            `Edit tersimpan di Supabase: ${itemRef.productName} (${itemRef.shirtType}) • ${itemRef.color} • Size ${itemRef.size} • ${formatRupiah(itemRef.unitPrice ?? 0)} • ${itemRef.quantity} pcs.`
           );
-        } catch {
-          // Biarkan status lokal tetap tampil
+        } catch (err) {
+          setStatusBanner(
+            `Edit tersimpan lokal, gagal sync Supabase: ${
+              err instanceof Error ? err.message : 'Kesalahan jaringan/DB.'
+            }`
+          );
         }
       }
     },
-    [editShirtType, editColor, editSize, editQtyInput, editPriceInput, onChangeStocks, syncOpts]
+    [
+      editShirtType,
+      editColor,
+      editSize,
+      editQtyInput,
+      editPriceInput,
+      commitStocks,
+      persistStockItemToSupabase,
+    ]
   );
 
-  // Hapus item stok (DELETE CRUD)
   const handleDeleteStock = useCallback(
-    (stockId: string) => {
+    async (stockId: string) => {
       const target = latestStocksRef.current.find((s) => s.id === stockId);
       const nextStocks = latestStocksRef.current.filter((s) => s.id !== stockId);
-      latestStocksRef.current = nextStocks;
-      onChangeStocks(nextStocks);
+      commitStocks(nextStocks);
       if (editingStockId === stockId) {
         setEditingStockId(null);
       }
+
+      const deletedFromSb = await deleteStockFromSupabaseDirect(
+        stockId,
+        resolvedSb.url,
+        resolvedSb.anonKey
+      );
+
       setStatusBanner(
         target
-          ? `Stok dihapus: ${target.productName} (${target.shirtType ?? 'Kaos Reguler'}) • ${target.color} • Size ${target.size}.`
+          ? `Stok dihapus (${
+              deletedFromSb ? 'tersinkron Supabase' : 'lokal'
+            }): ${target.productName} (${target.shirtType ?? 'Kaos Reguler'}) • ${target.color} • Size ${target.size}.`
           : 'Item stok dihapus dari list.'
       );
     },
-    [onChangeStocks, editingStockId]
+    [commitStocks, editingStockId, resolvedSb.url, resolvedSb.anonKey]
   );
 
-  // Kosongkan semua stok kapan saja
-  const handleClearAllStocks = useCallback(() => {
-    latestStocksRef.current = [];
-    onChangeStocks([]);
+  const handleClearAllStocks = useCallback(async () => {
+    const previousList = [...latestStocksRef.current];
+    commitStocks([]);
     setEditingStockId(null);
     setStockAlertNotice('');
-    setStatusBanner('Semua data stok telah dikosongkan.');
-  }, [onChangeStocks]);
+
+    if (previousList.length > 0 && resolvedSb.url && resolvedSb.anonKey) {
+      await Promise.allSettled(
+        previousList.map((item) =>
+          deleteStockFromSupabaseDirect(
+            item.id,
+            resolvedSb.url,
+            resolvedSb.anonKey
+          )
+        )
+      );
+    }
+
+    setStatusBanner('Semua data stok dikosongkan.');
+  }, [commitStocks, resolvedSb.url, resolvedSb.anonKey]);
 
   const totalStockValue = useMemo(
     () =>
-      (stocks as StockEntry[]).reduce(
-        (sum, s) => sum + (Number(s.quantity) || 0) * (Number(s.unitPrice) || 0),
+      localStocks.reduce(
+        (sum, s) =>
+          sum + (Number(s.quantity) || 0) * (Number(s.unitPrice) || 0),
         0
       ),
-    [stocks]
+    [localStocks]
   );
 
   return (
@@ -589,7 +763,7 @@ export default function KaosLabStockTab({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={handleClearAllStocks}
+            onClick={() => void handleClearAllStocks()}
             className="px-3 py-2 rounded-xl text-xs font-extrabold border cursor-pointer"
             style={{
               backgroundColor: PND_ADMIN.warnBg,
@@ -906,15 +1080,15 @@ export default function KaosLabStockTab({
 
       {/* LIST STOK KAOS BERURUTAN KE BAWAH + CRUD */}
       <span className="text-xs font-bold" style={{ color: PND_ADMIN.navy }}>
-        List Stok Kaos ({stocks.length} item)
+        List Stok Kaos ({localStocks.length} item)
       </span>
-      {stocks.length === 0 ? (
+      {localStocks.length === 0 ? (
         <p className="text-xs" style={{ color: PND_ADMIN.navyMuted }}>
           Stok kosong. Tambahkan stok kaos di form di atas agar masuk ke list.
         </p>
       ) : (
         <div className="flex flex-col gap-2">
-          {(stocks as StockEntry[]).map((st) => {
+          {localStocks.map((st) => {
             const isEmpty = (Number(st.quantity) || 0) <= 0;
             const isEditing = editingStockId === st.id;
             const itemShirtType = st.shirtType || 'Kaos Reguler';
@@ -931,7 +1105,10 @@ export default function KaosLabStockTab({
               >
                 {isEditing ? (
                   <div className="flex flex-col gap-2">
-                    <div className="text-xs font-extrabold" style={{ color: PND_ADMIN.navy }}>
+                    <div
+                      className="text-xs font-extrabold"
+                      style={{ color: PND_ADMIN.navy }}
+                    >
                       Edit Stok: {st.productName}
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
@@ -1083,7 +1260,7 @@ export default function KaosLabStockTab({
 
                       <button
                         type="button"
-                        onClick={() => handleDeleteStock(st.id)}
+                        onClick={() => void handleDeleteStock(st.id)}
                         className="px-2.5 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1 cursor-pointer"
                         style={{
                           backgroundColor: PND_ADMIN.warnBg,
