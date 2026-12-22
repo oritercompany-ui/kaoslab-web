@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Send } from 'lucide-react';
+import { Pencil, Plus, Send, Trash2, X } from 'lucide-react';
 import {
   DEFAULT_COLORS,
   formatRupiah,
@@ -27,6 +27,7 @@ export interface StockToOrderPayload {
   stockId?: string;
   availableStock?: number;
   isOutOfStock?: boolean;
+  unitPrice?: number;
 }
 
 export interface KaosLabStockTabProps {
@@ -40,6 +41,11 @@ export interface KaosLabStockTabProps {
   supabaseAnonKey?: string;
   onSendStockToOrderScreen?: (payload: StockToOrderPayload) => void;
 }
+
+type StockEntry = StockItem & {
+  shirtType?: string;
+  unitPrice?: number;
+};
 
 const PND_ADMIN = {
   white: '#FFFFFF',
@@ -81,6 +87,19 @@ function normalizeSizeCode(raw: string): SizeCode {
   return matched ?? 'L';
 }
 
+function resolveShirtType(product?: Product, rawType?: string): string {
+  const cleanRaw = String(rawType ?? '').trim();
+  if (cleanRaw) return cleanRaw;
+  if (product) {
+    const p = product as unknown as Record<string, unknown>;
+    const candidate = String(
+      p.category ?? p.type ?? p.fabric ?? p.shirtType ?? ''
+    ).trim();
+    if (candidate) return candidate;
+  }
+  return 'Kaos Reguler';
+}
+
 export default function KaosLabStockTab({
   products,
   stocks,
@@ -93,6 +112,7 @@ export default function KaosLabStockTab({
   onSendStockToOrderScreen,
 }: KaosLabStockTabProps) {
   const [stockProdId, setStockProdId] = useState<string>('');
+  const [shirtTypeInput, setShirtTypeInput] = useState<string>('');
   const [stockColor, setStockColor] = useState<string>('');
   const [stockSize, setStockSize] = useState<string>('');
   const [stockDeltaInput, setStockDeltaInput] = useState<string>('');
@@ -102,10 +122,29 @@ export default function KaosLabStockTab({
   const [statusBanner, setStatusBanner] = useState<string>('');
   const [stockAlertNotice, setStockAlertNotice] = useState<string>('');
 
-  const latestStocksRef = useRef<StockItem[]>(stocks);
+  // State CRUD Edit pada item list stok
+  const [editingStockId, setEditingStockId] = useState<string | null>(null);
+  const [editShirtType, setEditShirtType] = useState<string>('');
+  const [editColor, setEditColor] = useState<string>('');
+  const [editSize, setEditSize] = useState<SizeCode>('L');
+  const [editQtyInput, setEditQtyInput] = useState<string>('0');
+  const [editPriceInput, setEditPriceInput] = useState<string>('0');
+
+  const hasClearedInitialRef = useRef<boolean>(false);
+  const latestStocksRef = useRef<StockEntry[]>(stocks as StockEntry[]);
   useEffect(() => {
-    latestStocksRef.current = stocks;
+    latestStocksRef.current = stocks as StockEntry[];
   }, [stocks]);
+
+  // Kosongkan stok di awal saat komponen pertama kali dimuat
+  useEffect(() => {
+    if (!hasClearedInitialRef.current) {
+      hasClearedInitialRef.current = true;
+      latestStocksRef.current = [];
+      onChangeStocks([]);
+      setStatusBanner('Stok awal dikosongkan. Silakan tambah stok kaos baru.');
+    }
+  }, [onChangeStocks]);
 
   const syncOpts = useMemo(
     () => ({ supabaseUrl, supabaseAnonKey, operatorName }),
@@ -115,6 +154,11 @@ export default function KaosLabStockTab({
   const stockProduct = useMemo(
     () => products.find((p) => p.id === stockProdId) ?? products[0],
     [products, stockProdId]
+  );
+
+  const effectiveShirtType = useMemo(
+    () => resolveShirtType(stockProduct, shirtTypeInput),
+    [stockProduct, shirtTypeInput]
   );
 
   const selectedColor = useMemo(
@@ -130,7 +174,7 @@ export default function KaosLabStockTab({
   const matchedSelectedStock = useMemo(() => {
     if (!stockProduct) return null;
     return (
-      stocks.find(
+      (stocks as StockEntry[]).find(
         (s) =>
           s.productId === stockProduct.id &&
           s.color.trim().toLowerCase() === selectedColor.toLowerCase() &&
@@ -145,12 +189,18 @@ export default function KaosLabStockTab({
     if (!stockProduct) return;
     if (selectedStockQty <= 0) {
       setStockAlertNotice(
-        `Stok kosong: ${stockProduct.name} • Warna ${selectedColor} • Size ${selectedSize} (0 pcs).`
+        `Stok kosong: ${stockProduct.name} (${effectiveShirtType}) • Warna ${selectedColor} • Size ${selectedSize} (0 pcs).`
       );
     } else {
       setStockAlertNotice('');
     }
-  }, [stockProduct, selectedColor, selectedSize, selectedStockQty]);
+  }, [
+    stockProduct,
+    effectiveShirtType,
+    selectedColor,
+    selectedSize,
+    selectedStockQty,
+  ]);
 
   const handlePullFromSupabase = useCallback(async () => {
     if (isSyncing) return;
@@ -159,7 +209,7 @@ export default function KaosLabStockTab({
     try {
       const { stocks: remoteStocks } = await pullStockDataFromSupabase(syncOpts);
       if (remoteStocks && remoteStocks.length > 0) {
-        const normalized: StockItem[] = remoteStocks.map((row) => {
+        const normalized: StockEntry[] = remoteStocks.map((row) => {
           const r = row as unknown as Record<string, unknown>;
           return {
             ...row,
@@ -167,11 +217,15 @@ export default function KaosLabStockTab({
             productName: String(
               r.productName ?? r.skuLabel ?? r.sku_label ?? r.id ?? 'Produk'
             ),
+            shirtType: String(
+              r.shirtType ?? r.shirt_type ?? r.category ?? 'Kaos Reguler'
+            ),
             color: String(r.color ?? r.colorName ?? r.color_name ?? 'Hitam'),
             size: normalizeSizeCode(
               String(r.size ?? r.sizeCode ?? r.size_code ?? 'L')
             ),
             quantity: Number(r.quantity ?? r.qtyOnHand ?? r.qty_on_hand ?? 0),
+            unitPrice: Number(r.unitPrice ?? r.unit_price ?? 0),
           };
         });
         latestStocksRef.current = normalized;
@@ -229,11 +283,12 @@ export default function KaosLabStockTab({
   const handleSendToOrderScreen = useCallback(
     (payload: StockToOrderPayload) => {
       const matched =
-        stocks.find(
+        (stocks as StockEntry[]).find(
           (s) =>
             (payload.stockId && s.id === payload.stockId) ||
             (s.productId === payload.productId &&
-              s.color.trim().toLowerCase() === payload.color.trim().toLowerCase() &&
+              s.color.trim().toLowerCase() ===
+                payload.color.trim().toLowerCase() &&
               s.size === payload.size)
         ) ?? null;
 
@@ -244,6 +299,7 @@ export default function KaosLabStockTab({
         ...payload,
         availableStock,
         isOutOfStock,
+        unitPrice: matched?.unitPrice ?? payload.unitPrice ?? 0,
       };
 
       if (availableStock <= 0) {
@@ -280,41 +336,51 @@ export default function KaosLabStockTab({
     [stocks, onSendStockToOrderScreen]
   );
 
+  // CREATE / UPDATE (Tambah ke list di bawah saat ditambah)
   const handleAdjustStock = useCallback(async () => {
     const targetProduct = stockProduct;
     if (!targetProduct) {
-      setStatusBanner('Validasi: Pilih produk stok terlebih dahulu.');
+      setStatusBanner('Validasi: Pilih produk kaos terlebih dahulu.');
       return;
     }
 
+    const cleanShirtType = resolveShirtType(targetProduct, shirtTypeInput);
     const cleanColor = stockColor.trim() || DEFAULT_COLORS[0] || 'Hitam';
     const cleanSize = normalizeSizeCode(stockSize || 'L');
     const delta = parseNum(stockDeltaInput, 0);
     if (delta === 0) {
       setStatusBanner(
-        'Validasi: Isi jumlah perubahan stok (misalnya 5 atau -2).'
+        'Validasi: Isi jumlah stok (misalnya 10 untuk tambah atau -2 untuk kurang).'
       );
       return;
     }
 
+    const inputPrice = Math.max(0, parseNum(purchaseUnitPriceInput, 0));
     const nowIso = new Date().toISOString();
     const currentList = latestStocksRef.current;
+
     const idx = currentList.findIndex(
       (s) =>
         s.productId === targetProduct.id &&
+        (s.shirtType ?? '').trim().toLowerCase() ===
+          cleanShirtType.toLowerCase() &&
         s.color.trim().toLowerCase() === cleanColor.toLowerCase() &&
         s.size === cleanSize
     );
 
-    let targetStock: StockItem;
-    let nextStocks: StockItem[];
+    let targetStock: StockEntry;
+    let nextStocks: StockEntry[];
 
     if (idx >= 0) {
       const current = currentList[idx];
       const nextQty = Math.max(0, current.quantity + delta);
+      const nextUnitPrice =
+        inputPrice > 0 ? inputPrice : Number(current.unitPrice ?? 0);
       targetStock = {
         ...current,
+        shirtType: cleanShirtType,
         quantity: nextQty,
+        unitPrice: nextUnitPrice,
         updatedAt: nowIso,
       };
       nextStocks = currentList.map((item, i) =>
@@ -326,12 +392,15 @@ export default function KaosLabStockTab({
         id: `STK-${Date.now().toString().slice(-5)}`,
         productId: targetProduct.id,
         productName: targetProduct.name,
+        shirtType: cleanShirtType,
         color: cleanColor,
         size: cleanSize,
         quantity: nextQty,
+        unitPrice: inputPrice,
         updatedAt: nowIso,
       };
-      nextStocks = [targetStock, ...currentList];
+      // Append ke bawah list agar penambahan stok berurutan ke bawah
+      nextStocks = [...currentList, targetStock];
     }
 
     latestStocksRef.current = nextStocks;
@@ -340,18 +409,17 @@ export default function KaosLabStockTab({
     setStockColor('');
     setStockSize('');
     setStockDeltaInput('');
-    const unitPrice = Math.max(0, parseNum(purchaseUnitPriceInput, 0));
     setPurchaseUnitPriceInput('');
 
     setStatusBanner(
-      `Tersimpan lokal: ${targetProduct.name} (${cleanColor}, ${cleanSize}) = ${targetStock.quantity} pcs. Menyinkronkan ke DB...`
+      `Ditambahkan ke list: ${targetStock.productName} (${targetStock.shirtType}) • ${targetStock.color} • Size ${targetStock.size} • ${formatRupiah(targetStock.unitPrice ?? 0)} • ${targetStock.quantity} pcs.`
     );
 
     try {
       await syncStockItemToSupabase(
         {
           ...targetStock,
-          skuLabel: `${targetProduct.name} (${cleanColor} ${cleanSize})`,
+          skuLabel: `${targetStock.productName} - ${targetStock.shirtType} (${targetStock.color} ${targetStock.size})`,
           qtyOnHand: targetStock.quantity,
         } as unknown as StockItem,
         syncOpts
@@ -362,39 +430,138 @@ export default function KaosLabStockTab({
           {
             id: `PUR-${Date.now().toString().slice(-6)}`,
             stockId: targetStock.id,
-            productId: targetProduct.id,
-            itemName: `${targetProduct.name} (${cleanColor} ${cleanSize})`,
+            productId: targetStock.id,
+            itemName: `${targetStock.productName} - ${targetStock.shirtType} (${targetStock.color} ${targetStock.size})`,
             sizeCode: cleanSize,
             colorName: cleanColor,
             qtyBought: delta,
-            unitPrice,
+            unitPrice: targetStock.unitPrice ?? 0,
             purchasedAt: nowIso,
             createdBy: operatorName,
           },
           syncOpts
         );
       }
-
-      setStatusBanner(
-        `Stok tersimpan & tersinkron: ${targetProduct.name} (${cleanColor}, ${cleanSize}) • Total ${targetStock.quantity} pcs.`
-      );
     } catch (err) {
       setStatusBanner(
-        `Stok tersimpan lokal (${targetStock.quantity} pcs), namun sync DB gagal: ${
+        `Stok masuk ke list (${targetStock.quantity} pcs), namun sync DB gagal: ${
           err instanceof Error ? err.message : 'Kesalahan jaringan/DB.'
         }`
       );
     }
   }, [
     stockProduct,
+    shirtTypeInput,
     stockColor,
     stockSize,
     stockDeltaInput,
+    purchaseUnitPriceInput,
     onChangeStocks,
     syncOpts,
-    purchaseUnitPriceInput,
     operatorName,
   ]);
+
+  // Mulai edit item stok di list
+  const handleStartEditStock = useCallback((item: StockEntry) => {
+    setEditingStockId(item.id);
+    setEditShirtType(item.shirtType || 'Kaos Reguler');
+    setEditColor(item.color || 'Hitam');
+    setEditSize(normalizeSizeCode(item.size));
+    setEditQtyInput(String(item.quantity ?? 0));
+    setEditPriceInput(String(item.unitPrice ?? 0));
+  }, []);
+
+  const handleCancelEditStock = useCallback(() => {
+    setEditingStockId(null);
+  }, []);
+
+  // Simpan hasil edit item stok (UPDATE CRUD)
+  const handleSaveEditStock = useCallback(
+    async (stockId: string) => {
+      const cleanType = editShirtType.trim() || 'Kaos Reguler';
+      const cleanColor = editColor.trim() || DEFAULT_COLORS[0] || 'Hitam';
+      const cleanSize = normalizeSizeCode(editSize);
+      const nextQty = Math.max(0, parseNum(editQtyInput, 0));
+      const nextPrice = Math.max(0, parseNum(editPriceInput, 0));
+      const nowIso = new Date().toISOString();
+
+      let updatedItem: StockEntry | null = null;
+      const nextStocks = latestStocksRef.current.map((item) => {
+        if (item.id !== stockId) return item;
+        updatedItem = {
+          ...item,
+          shirtType: cleanType,
+          color: cleanColor,
+          size: cleanSize,
+          quantity: nextQty,
+          unitPrice: nextPrice,
+          updatedAt: nowIso,
+        };
+        return updatedItem;
+      });
+
+      latestStocksRef.current = nextStocks;
+      onChangeStocks(nextStocks);
+      setEditingStockId(null);
+
+      if (updatedItem) {
+        const itemRef = updatedItem as StockEntry;
+        setStatusBanner(
+          `Stok diperbarui: ${itemRef.productName} (${itemRef.shirtType}) • ${itemRef.color} • Size ${itemRef.size} • ${formatRupiah(itemRef.unitPrice ?? 0)} • ${itemRef.quantity} pcs.`
+        );
+        try {
+          await syncStockItemToSupabase(
+            {
+              ...itemRef,
+              skuLabel: `${itemRef.productName} - ${itemRef.shirtType} (${itemRef.color} ${itemRef.size})`,
+              qtyOnHand: itemRef.quantity,
+            } as unknown as StockItem,
+            syncOpts
+          );
+        } catch {
+          // Biarkan status lokal tetap tampil
+        }
+      }
+    },
+    [editShirtType, editColor, editSize, editQtyInput, editPriceInput, onChangeStocks, syncOpts]
+  );
+
+  // Hapus item stok (DELETE CRUD)
+  const handleDeleteStock = useCallback(
+    (stockId: string) => {
+      const target = latestStocksRef.current.find((s) => s.id === stockId);
+      const nextStocks = latestStocksRef.current.filter((s) => s.id !== stockId);
+      latestStocksRef.current = nextStocks;
+      onChangeStocks(nextStocks);
+      if (editingStockId === stockId) {
+        setEditingStockId(null);
+      }
+      setStatusBanner(
+        target
+          ? `Stok dihapus: ${target.productName} (${target.shirtType ?? 'Kaos Reguler'}) • ${target.color} • Size ${target.size}.`
+          : 'Item stok dihapus dari list.'
+      );
+    },
+    [onChangeStocks, editingStockId]
+  );
+
+  // Kosongkan semua stok kapan saja
+  const handleClearAllStocks = useCallback(() => {
+    latestStocksRef.current = [];
+    onChangeStocks([]);
+    setEditingStockId(null);
+    setStockAlertNotice('');
+    setStatusBanner('Semua data stok telah dikosongkan.');
+  }, [onChangeStocks]);
+
+  const totalStockValue = useMemo(
+    () =>
+      (stocks as StockEntry[]).reduce(
+        (sum, s) => sum + (Number(s.quantity) || 0) * (Number(s.unitPrice) || 0),
+        0
+      ),
+    [stocks]
+  );
 
   return (
     <div
@@ -404,7 +571,7 @@ export default function KaosLabStockTab({
         borderColor: PND_ADMIN.border,
       }}
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="min-w-0 flex-1">
           <h2
             className="text-sm sm:text-base font-extrabold"
@@ -414,23 +581,39 @@ export default function KaosLabStockTab({
           </h2>
           <p className="text-xs mt-0.5" style={{ color: PND_ADMIN.navyMuted }}>
             Omzet: {formatRupiah(salesSummary.totalSales)} •{' '}
-            {salesSummary.activeCount} order aktif
+            {salesSummary.activeCount} order aktif • Nilai Stok:{' '}
+            {formatRupiah(totalStockValue)}
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={isSyncing}
-          onClick={() => void handlePullFromSupabase()}
-          className="px-3.5 py-2 rounded-xl text-xs font-extrabold border shrink-0 cursor-pointer disabled:opacity-60"
-          style={{
-            backgroundColor: PND_ADMIN.navySoft,
-            borderColor: PND_ADMIN.navy,
-            color: PND_ADMIN.navy,
-          }}
-        >
-          {isSyncing ? 'Sync...' : 'Tarik DB'}
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleClearAllStocks}
+            className="px-3 py-2 rounded-xl text-xs font-extrabold border cursor-pointer"
+            style={{
+              backgroundColor: PND_ADMIN.warnBg,
+              borderColor: PND_ADMIN.warnText,
+              color: PND_ADMIN.warnText,
+            }}
+          >
+            Kosongkan Stok
+          </button>
+
+          <button
+            type="button"
+            disabled={isSyncing}
+            onClick={() => void handlePullFromSupabase()}
+            className="px-3.5 py-2 rounded-xl text-xs font-extrabold border cursor-pointer disabled:opacity-60"
+            style={{
+              backgroundColor: PND_ADMIN.navySoft,
+              borderColor: PND_ADMIN.navy,
+              color: PND_ADMIN.navy,
+            }}
+          >
+            {isSyncing ? 'Sync...' : 'Tarik DB'}
+          </button>
+        </div>
       </div>
 
       {/* PEMBERITAHUAN STOK KOSONG SAAT MASUK FORM ORDER */}
@@ -448,7 +631,7 @@ export default function KaosLabStockTab({
         </div>
       )}
 
-      {/* FORM PENYESUAIAN STOK */}
+      {/* FORM PENAMBAHAN STOK */}
       <div
         className="rounded-2xl p-3.5 border flex flex-col gap-3"
         style={{
@@ -458,10 +641,10 @@ export default function KaosLabStockTab({
       >
         <div className="flex flex-col gap-1">
           <span className="text-xs font-bold" style={{ color: PND_ADMIN.navy }}>
-            1. Pilih Produk Stok
+            1. Pilih Nama Kaos
           </span>
           <span className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
-            Klik salah satu produk kaos/item untuk melihat atau mengatur stok baju &amp; warna.
+            Klik nama kaos lalu isi jenisnya, warna, size, jumlah, dan harga.
           </span>
         </div>
 
@@ -487,14 +670,40 @@ export default function KaosLabStockTab({
           })}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="kaoslab-shirt-type"
+              className="text-xs font-bold"
+              style={{ color: PND_ADMIN.navy }}
+            >
+              2. Jenis Kaos
+            </label>
+            <input
+              id="kaoslab-shirt-type"
+              type="text"
+              value={shirtTypeInput}
+              onChange={(e) => setShirtTypeInput(e.target.value)}
+              placeholder="Contoh: Combed 24s / Oversize"
+              className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+              style={{
+                backgroundColor: PND_ADMIN.white,
+                borderColor: PND_ADMIN.border,
+                color: PND_ADMIN.navy,
+              }}
+            />
+            <span className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
+              Jenis bahan atau potongan kaos.
+            </span>
+          </div>
+
           <div className="flex flex-col gap-1">
             <label
               htmlFor="kaoslab-stock-color"
               className="text-xs font-bold"
               style={{ color: PND_ADMIN.navy }}
             >
-              2. Warna Baju / Kain
+              3. Warna
             </label>
             <input
               id="kaoslab-stock-color"
@@ -510,7 +719,7 @@ export default function KaosLabStockTab({
               }}
             />
             <span className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
-              Nama warna stok sesuai varian.
+              Nama warna kaos.
             </span>
           </div>
 
@@ -520,7 +729,7 @@ export default function KaosLabStockTab({
               className="text-xs font-bold"
               style={{ color: PND_ADMIN.navy }}
             >
-              3. Ukuran (Size)
+              4. Size
             </label>
             <select
               id="kaoslab-stock-size"
@@ -533,7 +742,7 @@ export default function KaosLabStockTab({
                 color: PND_ADMIN.navy,
               }}
             >
-              <option value="">-- Pilih ukuran --</option>
+              <option value="">-- Pilih size --</option>
               {SIZE_OPTIONS.map((sz) => (
                 <option key={sz} value={sz}>
                   Size {sz}
@@ -541,7 +750,7 @@ export default function KaosLabStockTab({
               ))}
             </select>
             <span className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
-              Pilihan ukuran S sampai 6XL.
+              Ukuran S sampai 6XL.
             </span>
           </div>
 
@@ -551,7 +760,7 @@ export default function KaosLabStockTab({
               className="text-xs font-bold"
               style={{ color: PND_ADMIN.navy }}
             >
-              4. Perubahan Jumlah (+/- Qty)
+              5. Jumlah (+/- Qty)
             </label>
             <input
               id="kaoslab-stock-delta"
@@ -559,7 +768,7 @@ export default function KaosLabStockTab({
               inputMode="numeric"
               value={stockDeltaInput}
               onChange={(e) => setStockDeltaInput(e.target.value)}
-              placeholder="Contoh: 10 atau -3"
+              placeholder="Contoh: 12 atau -2"
               className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
               style={{
                 backgroundColor: PND_ADMIN.white,
@@ -568,7 +777,7 @@ export default function KaosLabStockTab({
               }}
             />
             <span className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
-              Positif untuk tambah stok, minus untuk kurangi.
+              Jumlah pcs yang ditambah/dikurangi.
             </span>
           </div>
         </div>
@@ -579,7 +788,7 @@ export default function KaosLabStockTab({
             className="text-xs font-bold"
             style={{ color: PND_ADMIN.navy }}
           >
-            5. Harga Beli Satuan (Rp)
+            6. Harga Satuan (Rp)
           </label>
           <input
             id="kaoslab-stock-unit-price"
@@ -587,7 +796,7 @@ export default function KaosLabStockTab({
             inputMode="numeric"
             value={purchaseUnitPriceInput}
             onChange={(e) => setPurchaseUnitPriceInput(e.target.value)}
-            placeholder="Contoh: 28000 (opsional saat tambah stok)"
+            placeholder="Contoh: 35000"
             className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
             style={{
               backgroundColor: PND_ADMIN.white,
@@ -596,7 +805,7 @@ export default function KaosLabStockTab({
             }}
           />
           <span className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
-            Dicatat sebagai riwayat pembelian stok saat jumlah stok ditambah.
+            Harga satuan kaos yang akan tampil di list stok di bawah.
           </span>
         </div>
 
@@ -604,10 +813,11 @@ export default function KaosLabStockTab({
           <button
             type="button"
             onClick={() => void handleAdjustStock()}
-            className="flex-1 py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold text-white cursor-pointer"
+            className="flex-1 py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold text-white flex items-center justify-center gap-1.5 cursor-pointer"
             style={{ backgroundColor: PND_ADMIN.pink }}
           >
-            Update Stok
+            <Plus size={15} />
+            Tambah / Update Stok ke List
           </button>
           <button
             type="button"
@@ -619,6 +829,13 @@ export default function KaosLabStockTab({
                 size: selectedSize,
                 qty: Math.max(1, Math.abs(parseNum(stockDeltaInput, 1))),
                 stockId: matchedSelectedStock?.id,
+                unitPrice: Math.max(
+                  0,
+                  parseNum(
+                    purchaseUnitPriceInput,
+                    matchedSelectedStock?.unitPrice ?? 0
+                  )
+                ),
               })
             }
             className="py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold border flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
@@ -687,76 +904,223 @@ export default function KaosLabStockTab({
         </div>
       )}
 
-      {/* DAFTAR STOK BAJU & WARNA */}
+      {/* LIST STOK KAOS BERURUTAN KE BAWAH + CRUD */}
       <span className="text-xs font-bold" style={{ color: PND_ADMIN.navy }}>
-        Stok Baju &amp; Warna Tersimpan ({stocks.length})
+        List Stok Kaos ({stocks.length} item)
       </span>
       {stocks.length === 0 ? (
         <p className="text-xs" style={{ color: PND_ADMIN.navyMuted }}>
-          Belum ada data stok baju &amp; warna.
+          Stok kosong. Tambahkan stok kaos di form di atas agar masuk ke list.
         </p>
       ) : (
         <div className="flex flex-col gap-2">
-          {stocks.map((st) => {
+          {(stocks as StockEntry[]).map((st) => {
             const isEmpty = (Number(st.quantity) || 0) <= 0;
+            const isEditing = editingStockId === st.id;
+            const itemShirtType = st.shirtType || 'Kaos Reguler';
+            const itemPrice = Number(st.unitPrice) || 0;
+
             return (
               <div
                 key={st.id}
-                className="rounded-2xl p-3 border flex items-center justify-between gap-2"
+                className="rounded-2xl p-3 border flex flex-col gap-2.5"
                 style={{
                   backgroundColor: isEmpty ? PND_ADMIN.warnBg : PND_ADMIN.canvas,
                   borderColor: isEmpty ? PND_ADMIN.warnText : PND_ADMIN.border,
                 }}
               >
-                <div className="flex flex-col gap-0.5 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span
-                      className="text-xs font-extrabold truncate"
-                      style={{ color: PND_ADMIN.navy }}
-                    >
-                      {st.productName} • Warna {st.color} • Size {st.size}
-                    </span>
-                    <span
-                      className="text-[10px] font-extrabold px-2 py-0.5 rounded-full"
-                      style={{
-                        backgroundColor: isEmpty
-                          ? PND_ADMIN.warnBg
-                          : PND_ADMIN.okBg,
-                        color: isEmpty
-                          ? PND_ADMIN.warnText
-                          : PND_ADMIN.okText,
-                      }}
-                    >
-                      {isEmpty ? 'STOK KOSONG' : `${st.quantity} PCS TERSEDIA`}
-                    </span>
-                  </div>
-                  <div className="text-xs" style={{ color: PND_ADMIN.navyMuted }}>
-                    Jumlah: {st.quantity} pcs
-                  </div>
-                </div>
+                {isEditing ? (
+                  <div className="flex flex-col gap-2">
+                    <div className="text-xs font-extrabold" style={{ color: PND_ADMIN.navy }}>
+                      Edit Stok: {st.productName}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                      <input
+                        type="text"
+                        value={editShirtType}
+                        onChange={(e) => setEditShirtType(e.target.value)}
+                        placeholder="Jenis kaos"
+                        className="rounded-xl px-3 py-2 text-xs border outline-none"
+                        style={{
+                          backgroundColor: PND_ADMIN.white,
+                          borderColor: PND_ADMIN.border,
+                          color: PND_ADMIN.navy,
+                        }}
+                      />
+                      <input
+                        type="text"
+                        value={editColor}
+                        onChange={(e) => setEditColor(e.target.value)}
+                        placeholder="Warna"
+                        className="rounded-xl px-3 py-2 text-xs border outline-none"
+                        style={{
+                          backgroundColor: PND_ADMIN.white,
+                          borderColor: PND_ADMIN.border,
+                          color: PND_ADMIN.navy,
+                        }}
+                      />
+                      <select
+                        value={editSize}
+                        onChange={(e) =>
+                          setEditSize(normalizeSizeCode(e.target.value))
+                        }
+                        className="rounded-xl px-3 py-2 text-xs border outline-none"
+                        style={{
+                          backgroundColor: PND_ADMIN.white,
+                          borderColor: PND_ADMIN.border,
+                          color: PND_ADMIN.navy,
+                        }}
+                      >
+                        {SIZE_OPTIONS.map((sz) => (
+                          <option key={sz} value={sz}>
+                            Size {sz}
+                          </option>
+                        ))}
+                      </select>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={editQtyInput}
+                          onChange={(e) => setEditQtyInput(e.target.value)}
+                          placeholder="Qty"
+                          className="rounded-xl px-2.5 py-2 text-xs border outline-none"
+                          style={{
+                            backgroundColor: PND_ADMIN.white,
+                            borderColor: PND_ADMIN.border,
+                            color: PND_ADMIN.navy,
+                          }}
+                        />
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={editPriceInput}
+                          onChange={(e) => setEditPriceInput(e.target.value)}
+                          placeholder="Harga"
+                          className="rounded-xl px-2.5 py-2 text-xs border outline-none"
+                          style={{
+                            backgroundColor: PND_ADMIN.white,
+                            borderColor: PND_ADMIN.border,
+                            color: PND_ADMIN.navy,
+                          }}
+                        />
+                      </div>
+                    </div>
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleSendToOrderScreen({
-                      productId: st.productId,
-                      productName: st.productName,
-                      color: st.color,
-                      size: normalizeSizeCode(st.size),
-                      qty: Math.max(1, st.quantity),
-                      stockId: st.id,
-                    })
-                  }
-                  className="px-3 py-1.5 rounded-xl text-xs font-extrabold shrink-0 cursor-pointer"
-                  style={{
-                    backgroundColor: isEmpty
-                      ? PND_ADMIN.warnText
-                      : PND_ADMIN.navySoft,
-                    color: isEmpty ? PND_ADMIN.white : PND_ADMIN.navy,
-                  }}
-                >
-                  Pakai di Order
-                </button>
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={handleCancelEditStock}
+                        className="px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1 cursor-pointer"
+                        style={{
+                          backgroundColor: PND_ADMIN.white,
+                          borderColor: PND_ADMIN.border,
+                          color: PND_ADMIN.navyMuted,
+                        }}
+                      >
+                        <X size={13} />
+                        Batal
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveEditStock(st.id)}
+                        className="px-3 py-1.5 rounded-xl text-xs font-extrabold text-white cursor-pointer"
+                        style={{ backgroundColor: PND_ADMIN.pink }}
+                      >
+                        Simpan Edit
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span
+                          className="text-xs font-extrabold"
+                          style={{ color: PND_ADMIN.navy }}
+                        >
+                          {st.productName} • Jenis: {itemShirtType}
+                        </span>
+                        <span
+                          className="text-[10px] font-extrabold px-2 py-0.5 rounded-full"
+                          style={{
+                            backgroundColor: isEmpty
+                              ? PND_ADMIN.warnBg
+                              : PND_ADMIN.okBg,
+                            color: isEmpty
+                              ? PND_ADMIN.warnText
+                              : PND_ADMIN.okText,
+                          }}
+                        >
+                          {isEmpty ? 'STOK KOSONG' : `${st.quantity} PCS`}
+                        </span>
+                      </div>
+                      <div
+                        className="text-xs"
+                        style={{ color: PND_ADMIN.navyMuted }}
+                      >
+                        Warna: <strong>{st.color}</strong> • Size:{' '}
+                        <strong>{st.size}</strong> • Harga:{' '}
+                        <strong>{formatRupiah(itemPrice)}</strong> / pcs • Total:{' '}
+                        <strong>{formatRupiah(itemPrice * st.quantity)}</strong>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => handleStartEditStock(st)}
+                        className="px-2.5 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1 cursor-pointer"
+                        style={{
+                          backgroundColor: PND_ADMIN.white,
+                          borderColor: PND_ADMIN.border,
+                          color: PND_ADMIN.navy,
+                        }}
+                      >
+                        <Pencil size={12} />
+                        Edit
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteStock(st.id)}
+                        className="px-2.5 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1 cursor-pointer"
+                        style={{
+                          backgroundColor: PND_ADMIN.warnBg,
+                          borderColor: PND_ADMIN.warnText,
+                          color: PND_ADMIN.warnText,
+                        }}
+                      >
+                        <Trash2 size={12} />
+                        Hapus
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleSendToOrderScreen({
+                            productId: st.productId,
+                            productName: st.productName,
+                            color: st.color,
+                            size: normalizeSizeCode(st.size),
+                            qty: Math.max(1, st.quantity),
+                            stockId: st.id,
+                            unitPrice: itemPrice,
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer"
+                        style={{
+                          backgroundColor: isEmpty
+                            ? PND_ADMIN.warnText
+                            : PND_ADMIN.navySoft,
+                          color: isEmpty ? PND_ADMIN.white : PND_ADMIN.navy,
+                        }}
+                      >
+                        Pakai di Order
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })}
