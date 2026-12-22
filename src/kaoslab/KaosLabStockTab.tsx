@@ -212,7 +212,7 @@ export default function KaosLabStockTab({
   onSendStockToOrderScreen,
 }: KaosLabStockTabProps) {
   const [stockProdId, setStockProdId] = useState<string>('');
-  const [shirtTypeInput, setShirtTypeInput] = useState<string>('');
+  const [shirtTypeInput] = useState<string>('');
   const [stockColor, setStockColor] = useState<string>('');
   const [stockSize, setStockSize] = useState<string>('');
   const [stockDeltaInput, setStockDeltaInput] = useState<string>('');
@@ -845,30 +845,7 @@ export default function KaosLabStockTab({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor="kaoslab-shirt-type"
-              className="text-xs font-bold"
-              style={{ color: PND_ADMIN.navy }}
-            >
-              2. Jenis Kaos
-            </label>
-            <input
-              id="kaoslab-shirt-type"
-              type="text"
-              value={shirtTypeInput}
-              onChange={(e) => setShirtTypeInput(e.target.value)}
-              placeholder="Contoh: Combed 24s / Oversize"
-              className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-              style={{
-                backgroundColor: PND_ADMIN.white,
-                borderColor: PND_ADMIN.border,
-                color: PND_ADMIN.navy,
-              }}
-            />
-            <span className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
-              Jenis bahan atau potongan kaos.
-            </span>
+          <div className="flex flex-col gap-1">   
           </div>
 
           <div className="flex flex-col gap-1">
