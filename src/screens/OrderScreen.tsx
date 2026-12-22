@@ -1710,7 +1710,7 @@ export default function OrderScreen({
         </label>
       </div>
 
-      {/* 2. BLOK PRODUK KAOS & SABLON DTF — BIRU NAVY */}
+           {/* 2. BLOK PRODUK KAOS & SABLON DTF — BIRU NAVY */}
       <div
         className="rounded-[20px] p-3.5 border flex flex-col gap-3"
         style={{
@@ -1745,17 +1745,84 @@ export default function OrderScreen({
         </div>
 
         <p className="text-[11px]" style={{ color: PALETTE.muted }}>
-          Nama produk dan model kaos terhubung langsung ke master katalog produk.
+          Nama kaos, warna &amp; size, stok (qty), dan harga satuan terhubung ke Stok Kaos &amp; master katalog.
         </p>
 
         {computedBlocks.map(({ block, metrics }, idx) => {
           const activeModelLabel =
             block.customSleeveName || getProductModelLabel(metrics.matchedProduct);
-          const colorOptions =
-            metrics.matchedProduct?.colors &&
-            metrics.matchedProduct.colors.length > 0
-              ? metrics.matchedProduct.colors
-              : [];
+
+          const stockEntriesForProduct = stocks.filter((st) => {
+            const r = st as unknown as Record<string, unknown>;
+            const stProdId = String(st.productId ?? r.product_id ?? '').trim();
+            const stProdName = String(
+              st.productName ?? r.skuLabel ?? ''
+            )
+              .trim()
+              .toLowerCase();
+            const blkProdId = (
+              metrics.matchedProduct?.id ||
+              block.productId ||
+              ''
+            ).trim();
+            const blkProdName = (
+              metrics.matchedProduct?.name ||
+              block.productName ||
+              ''
+            )
+              .trim()
+              .toLowerCase();
+            return (
+              (Boolean(blkProdId) && stProdId === blkProdId) ||
+              (Boolean(blkProdName) && stProdName === blkProdName)
+            );
+          });
+
+          const stockColorOptions = Array.from(
+            new Set(
+              stockEntriesForProduct
+                .map((st) => String(st.color ?? '').trim())
+                .filter(Boolean)
+            )
+          );
+
+          const colorOptions = Array.from(
+            new Set([
+              ...(metrics.matchedProduct?.colors ?? []),
+              ...stockColorOptions,
+            ])
+          );
+
+          const matchedStockEntry =
+            stockEntriesForProduct.find(
+              (st) =>
+                !block.color.trim() ||
+                String(st.color ?? '').trim().toLowerCase() ===
+                  block.color.trim().toLowerCase()
+            ) ?? stockEntriesForProduct[0];
+
+          const stockUnitPrice = matchedStockEntry
+            ? Number(
+                (matchedStockEntry as unknown as Record<string, unknown>)
+                  .unitPrice ?? 0
+              ) || 0
+            : 0;
+
+          const matchedColorSizeSummary = stockEntriesForProduct
+            .filter(
+              (st) =>
+                !block.color.trim() ||
+                String(st.color ?? '').trim().toLowerCase() ===
+                  block.color.trim().toLowerCase()
+            )
+            .map((st) => {
+              const r = st as unknown as Record<string, unknown>;
+              const q = Math.max(
+                0,
+                Number(st.quantity ?? r.qty ?? r.stock ?? 0) || 0
+              );
+              return `${String(st.color ?? 'Warna')} ${String(st.size ?? 'L')}: ${q} pcs`;
+            });
 
           return (
             <div
@@ -1810,16 +1877,16 @@ export default function OrderScreen({
                 )}
               </div>
 
-              {/* PILIH NAMA PRODUK DARI MASTER */}
+              {/* PILIH NAMA PRODUK DARI MASTER & STOK KAOS */}
               <div className="flex flex-col gap-1">
                 <span
                   className="text-xs font-bold"
                   style={{ color: PALETTE.muted }}
                 >
-                  Nama Produk (Master Katalog)
+                  Nama Kaos (Stok &amp; Master Katalog)
                 </span>
                 <span className="text-[11px]" style={{ color: PALETTE.muted }}>
-                  Klik produk dari master untuk memilih nama produk, bahan, dan harga dasarnya.
+                  Klik produk untuk memilih nama kaos, stok tersedia, warna &amp; size, serta harga satuan.
                 </span>
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 pt-0.5">
                   {masterProductCatalog.map((prod) => {
@@ -1839,7 +1906,30 @@ export default function OrderScreen({
                         key={prod.id}
                         type="button"
                         disabled={isOutOfStock}
-                        onClick={() => handleSelectMasterProduct(block.id, prod)}
+                        onClick={() => {
+                          handleSelectMasterProduct(block.id, prod);
+                          const matchedItem = stocks.find((st) => {
+                            const r = st as unknown as Record<string, unknown>;
+                            return (
+                              st.productId === prod.id ||
+                              String(st.productName ?? r.skuLabel ?? '')
+                                .trim()
+                                .toLowerCase() === prod.name.trim().toLowerCase()
+                            );
+                          });
+                          const itemPrice = matchedItem
+                            ? Number(
+                                (matchedItem as unknown as Record<string, unknown>)
+                                  .unitPrice ?? 0
+                              ) || 0
+                            : 0;
+                          if (itemPrice > 0) {
+                            updateShirtBlock(block.id, (b) => ({
+                              ...b,
+                              customShirtPrice: itemPrice,
+                            }));
+                          }
+                        }}
                         className="px-3 py-1.5 rounded-[10px] border text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0 transition disabled:opacity-55 disabled:cursor-not-allowed"
                         style={{
                           backgroundColor: isOutOfStock
@@ -1878,21 +1968,30 @@ export default function OrderScreen({
                     {blockStockWarnings[block.id]}
                   </div>
                 )}
-                {metrics.matchedProduct && (
+                {(metrics.matchedProduct || matchedStockEntry) && (
                   <span
                     className="text-[11px] font-semibold"
                     style={{ color: PALETTE.navy }}
                   >
-                    Master terpilih: {metrics.matchedProduct.name}
-                    {metrics.matchedProduct.fabric
+                    Kaos terpilih:{' '}
+                    {metrics.matchedProduct?.name ||
+                      block.productName ||
+                      matchedStockEntry?.productName}
+                    {metrics.matchedProduct?.fabric
                       ? ` • ${metrics.matchedProduct.fabric}`
                       : ''}
-                    {' • '}
+                    {' • Harga Satuan: '}
                     {formatRupiah(
-                      metrics.priceMode === 'GROSIR'
-                        ? (metrics.matchedProduct.wholesalePrice ??
-                            metrics.matchedProduct.retailPrice)
-                        : metrics.matchedProduct.retailPrice
+                      block.customShirtPrice ??
+                        (stockUnitPrice > 0
+                          ? stockUnitPrice
+                          : metrics.priceMode === 'GROSIR'
+                            ? Number(
+                                metrics.matchedProduct?.wholesalePrice ??
+                                  metrics.matchedProduct?.retailPrice ??
+                                  0
+                              )
+                            : Number(metrics.matchedProduct?.retailPrice ?? 0))
                     )}
                     /pc
                   </span>
@@ -1944,7 +2043,7 @@ export default function OrderScreen({
                     className="text-xs font-bold"
                     style={{ color: PALETTE.muted }}
                   >
-                    Warna Kaos
+                    Warna Kaos &amp; Stok Tersedia
                   </span>
                   {colorOptions.length > 0 && (
                     <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
@@ -1952,6 +2051,17 @@ export default function OrderScreen({
                         const active =
                           block.color.trim().toLowerCase() ===
                           col.trim().toLowerCase();
+                        const colStock = stockEntriesForProduct.find(
+                          (st) =>
+                            String(st.color ?? '').trim().toLowerCase() ===
+                            col.trim().toLowerCase()
+                        );
+                        const colPrice = colStock
+                          ? Number(
+                              (colStock as unknown as Record<string, unknown>)
+                                .unitPrice ?? 0
+                            ) || 0
+                          : 0;
                         return (
                           <button
                             key={col}
@@ -1960,6 +2070,10 @@ export default function OrderScreen({
                               updateShirtBlock(block.id, (b) => ({
                                 ...b,
                                 color: active ? '' : col,
+                                customShirtPrice:
+                                  !active && colPrice > 0
+                                    ? colPrice
+                                    : b.customShirtPrice,
                               }))
                             }
                             className="px-2.5 py-1 rounded-[9px] border text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0"
@@ -1982,12 +2096,26 @@ export default function OrderScreen({
                   <input
                     type="text"
                     value={block.color}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextColor = e.target.value;
+                      const foundByColor = stockEntriesForProduct.find(
+                        (st) =>
+                          String(st.color ?? '').trim().toLowerCase() ===
+                          nextColor.trim().toLowerCase()
+                      );
+                      const foundPrice = foundByColor
+                        ? Number(
+                            (foundByColor as unknown as Record<string, unknown>)
+                              .unitPrice ?? 0
+                          ) || 0
+                        : 0;
                       updateShirtBlock(block.id, (b) => ({
                         ...b,
-                        color: e.target.value,
-                      }))
-                    }
+                        color: nextColor,
+                        customShirtPrice:
+                          foundPrice > 0 ? foundPrice : b.customShirtPrice,
+                      }));
+                    }}
                     placeholder="Ketik atau pilih warna kaos..."
                     className="w-full px-3.5 py-2 rounded-xl border text-sm outline-none"
                     style={{
@@ -1996,6 +2124,14 @@ export default function OrderScreen({
                       color: PALETTE.ink,
                     }}
                   />
+                  {matchedColorSizeSummary.length > 0 && (
+                    <span
+                      className="text-[11px] font-semibold"
+                      style={{ color: PALETTE.navy }}
+                    >
+                      Stok per Warna &amp; Size: {matchedColorSizeSummary.join(' • ')}
+                    </span>
+                  )}
                 </div>
 
                 <label className="flex flex-col gap-1">
@@ -2003,15 +2139,17 @@ export default function OrderScreen({
                     className="text-xs font-bold"
                     style={{ color: PALETTE.muted }}
                   >
-                    Harga Kaos / Pc (Rp)
+                    Harga Satuan Kaos / Pc (Rp)
                   </span>
                   <input
                     type="text"
                     inputMode="numeric"
                     value={
-                      block.customShirtPrice
+                      block.customShirtPrice !== undefined
                         ? String(block.customShirtPrice)
-                        : ''
+                        : stockUnitPrice > 0
+                          ? String(stockUnitPrice)
+                          : ''
                     }
                     onChange={(e) => {
                       const num = Number(e.target.value.replace(/[^\d]/g, ''));
@@ -2029,7 +2167,7 @@ export default function OrderScreen({
                     }}
                   />
                   <span className="text-[11px]" style={{ color: PALETTE.muted }}>
-                    Otomatis terisi saat memilih produk master, bisa diubah manual.
+                    Otomatis menarik harga satuan dari Stok Kaos / master, bisa diubah manual.
                   </span>
                 </label>
               </div>
