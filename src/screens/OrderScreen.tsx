@@ -2034,7 +2034,7 @@ export default function OrderScreen({
                 </label>
               </div>
 
-              {/* INPUT QTY PER UKURAN */}
+                           {/* INPUT QTY PER UKURAN */}
               <div className="flex flex-col gap-1">
                 <span
                   className="text-xs font-bold"
@@ -2046,9 +2046,9 @@ export default function OrderScreen({
                   {ALL_SIZES.map((sz) => {
                     const q = Number(block.sizeQuantities?.[sz] ?? 0) || 0;
                     const availSz = getProductAvailableStock(
-                      metrics.matchedProduct?.id || block.productId,
-                      metrics.matchedProduct?.name || block.productName,
-                      block.color,
+                      metrics.matchedProduct?.id || block.productId || '',
+                      metrics.matchedProduct?.name || block.productName || '',
+                      block.color || '',
                       sz
                     );
                     return (
