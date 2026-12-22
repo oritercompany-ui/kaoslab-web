@@ -255,6 +255,22 @@ function getStockQtyForItem(
   return Number.isFinite(fallbackQty) ? Math.max(0, Math.floor(fallbackQty)) : 0;
 }
 
+function getStockTotalQty(item: StockItem): number {
+  const anyItem = item as unknown as Record<string, unknown>;
+  if (anyItem.sizeQuantities && typeof anyItem.sizeQuantities === 'object') {
+    const sq = anyItem.sizeQuantities as Record<string, unknown>;
+    const sumFromSizes = ALL_SIZES.reduce((acc, sz) => {
+      const v = Number(sq[sz] ?? 0);
+      return acc + (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+    }, 0);
+    if (sumFromSizes > 0) return sumFromSizes;
+  }
+  const fallbackQty = Number(
+    anyItem.qty ?? anyItem.stock ?? anyItem.quantity ?? anyItem.totalQty ?? 0
+  );
+  return Number.isFinite(fallbackQty) ? Math.max(0, Math.floor(fallbackQty)) : 0;
+}
+
 function getStockProductLabel(item: StockItem): string {
   const anyItem = item as unknown as Record<string, unknown>;
   return String(
@@ -716,11 +732,35 @@ export default function HomePageScreen({
 
   const stockCatalog = useMemo(() => {
     const list = Array.isArray(stocks) ? stocks : [];
-    const productNames = Array.from(
-      new Set(list.map(getStockProductLabel).filter(Boolean))
-    );
-    return { list, productNames };
-  }, [stocks]);
+    const productMap = new Map<string, { name: string; totalQty: number }>();
+
+    for (const st of list) {
+      const label = getStockProductLabel(st);
+      if (!label) continue;
+      const key = label.toLowerCase();
+      const qty = getStockTotalQty(st);
+      const prev = productMap.get(key);
+      if (prev) {
+        prev.totalQty += qty;
+      } else {
+        productMap.set(key, { name: label, totalQty: qty });
+      }
+    }
+
+    for (const p of products ?? []) {
+      const pName = (p.name || '').trim();
+      if (!pName) continue;
+      const key = pName.toLowerCase();
+      if (!productMap.has(key)) {
+        productMap.set(key, { name: pName, totalQty: 0 });
+      }
+    }
+
+    return {
+      list,
+      productOptions: Array.from(productMap.values()),
+    };
+  }, [stocks, products]);
 
   const getAvailableStockForBlockSize = useCallback(
     (block: ShirtOrderBlock, size: SizeCode): number | null => {
@@ -1016,25 +1056,34 @@ export default function HomePageScreen({
       );
       const stObj = (matchedStock ?? {}) as unknown as Record<string, unknown>;
 
-      updateShirtBlock(blockId, (blk) => ({
-        ...blk,
-        productName: chosenName,
-        productId:
-          matchedProd?.id ||
-          (typeof stObj.productId === 'string'
-            ? stObj.productId
-            : blk.productId),
-        fabric:
-          matchedProd?.fabric ||
-          (typeof stObj.fabric === 'string' ? stObj.fabric : blk.fabric),
-        gramasi:
-          matchedProd?.gramasi ||
-          (typeof stObj.gramasi === 'string' ? stObj.gramasi : blk.gramasi),
-        color:
-          blk.color ||
-          (matchedStock ? getStockColorLabel(matchedStock) : blk.color),
-        customShirtPrice: matchedProd?.retailPrice ?? blk.customShirtPrice,
-      }));
+      updateShirtBlock(blockId, (blk) => {
+        const nextName = blk.productName === chosenName ? '' : chosenName;
+        return {
+          ...blk,
+          productName: nextName,
+          productId: nextName
+            ? matchedProd?.id ||
+              (typeof stObj.productId === 'string'
+                ? stObj.productId
+                : blk.productId)
+            : '',
+          fabric: nextName
+            ? matchedProd?.fabric ||
+              (typeof stObj.fabric === 'string' ? stObj.fabric : blk.fabric)
+            : '',
+          gramasi: nextName
+            ? matchedProd?.gramasi ||
+              (typeof stObj.gramasi === 'string' ? stObj.gramasi : blk.gramasi)
+            : '',
+          color: nextName
+            ? blk.color ||
+              (matchedStock ? getStockColorLabel(matchedStock) : blk.color)
+            : '',
+          customShirtPrice: nextName
+            ? (matchedProd?.retailPrice ?? blk.customShirtPrice)
+            : undefined,
+        };
+      });
     },
     [stocks, products, updateShirtBlock]
   );
@@ -1794,36 +1843,71 @@ export default function HomePageScreen({
                   </div>
                 </div>
 
+                {/* PILIHAN JENIS / BAHAN KAOS DARI STOK KAOSLAB */}
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11px] font-bold text-slate-600">
+                    Pilih Jenis / Bahan Kaos (Stok KaosLab):
+                  </span>
+                  {stockCatalog.productOptions.length > 0 ? (
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {stockCatalog.productOptions.map((opt) => {
+                        const active =
+                          (block.productName || '').trim().toLowerCase() ===
+                          opt.name.toLowerCase();
+                        return (
+                          <button
+                            key={opt.name}
+                            type="button"
+                            onClick={() =>
+                              handleSelectStockProduct(block.id, opt.name)
+                            }
+                            className="px-3 py-1.5 rounded-xl text-xs font-extrabold border cursor-pointer transition"
+                            style={{
+                              backgroundColor: active
+                                ? PALETTE.navy
+                                : PALETTE.navySoft,
+                              borderColor: active
+                                ? PALETTE.navy
+                                : PALETTE.navyBorder,
+                              color: active ? PALETTE.white : PALETTE.navy,
+                            }}
+                          >
+                            {opt.name}
+                            {opt.totalQty > 0 ? ` (${opt.totalQty} pcs)` : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-slate-400">
+                      Belum ada data stok di tab Stok KaosLab.
+                    </span>
+                  )}
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="flex flex-col gap-1 min-w-0">
                     <label className="text-[11px] font-bold text-slate-600">
-                      Nama Produk (Stok KaosLab)
+                      Nama Produk / Jenis Kaos Terpilih
                     </label>
                     <input
                       type="text"
-                      list={`stock-products-${block.id}`}
                       value={block.productName ?? ''}
                       onChange={(e) =>
                         handleSelectStockProduct(block.id, e.target.value)
                       }
-                      placeholder="Pilih atau ketik nama kaos..."
+                      placeholder="Klik pilihan di atas atau ketik manual"
                       className="w-full min-w-0 rounded-xl border px-3 py-2 text-sm outline-none transition focus:border-pink-500 focus:ring-2 focus:ring-pink-500/15"
                       style={{ borderColor: PALETTE.border }}
                     />
-                    <datalist id={`stock-products-${block.id}`}>
-                      {stockCatalog.productNames.map((pName) => (
-                        <option key={pName} value={pName} />
-                      ))}
-                    </datalist>
                   </div>
 
                   <div className="flex flex-col gap-1 min-w-0">
                     <label className="text-[11px] font-bold text-slate-600">
-                      Warna
+                      Warna Kaos
                     </label>
                     <input
                       type="text"
-                      list={`stock-colors-${block.id}`}
                       value={block.color ?? ''}
                       onChange={(e) =>
                         updateShirtBlock(block.id, (blk) => ({
@@ -1831,15 +1915,45 @@ export default function HomePageScreen({
                           color: e.target.value,
                         }))
                       }
-                      placeholder="Contoh: Hitam / Putih"
+                      placeholder="Pilih warna di bawah atau ketik"
                       className="w-full min-w-0 rounded-xl border px-3 py-2 text-sm outline-none transition focus:border-pink-500 focus:ring-2 focus:ring-pink-500/15"
                       style={{ borderColor: PALETTE.border }}
                     />
-                    <datalist id={`stock-colors-${block.id}`}>
-                      {availableColors.map((col) => (
-                        <option key={col} value={col} />
-                      ))}
-                    </datalist>
+                    {availableColors.length > 0 && (
+                      <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                        {availableColors.map((col) => {
+                          const activeColor =
+                            (block.color || '').trim().toLowerCase() ===
+                            col.toLowerCase();
+                          return (
+                            <button
+                              key={col}
+                              type="button"
+                              onClick={() =>
+                                updateShirtBlock(block.id, (blk) => ({
+                                  ...blk,
+                                  color: activeColor ? '' : col,
+                                }))
+                              }
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition"
+                              style={{
+                                backgroundColor: activeColor
+                                  ? PALETTE.pink
+                                  : PALETTE.white,
+                                borderColor: activeColor
+                                  ? PALETTE.pink
+                                  : PALETTE.border,
+                                color: activeColor
+                                  ? PALETTE.white
+                                  : PALETTE.ink,
+                              }}
+                            >
+                              {col}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 </div>
 
