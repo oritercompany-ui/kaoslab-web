@@ -278,7 +278,7 @@ function getStockProductLabel(item: StockItem): string {
       anyItem.name ??
       anyItem.fabric ??
       anyItem.title ??
-      'Kaos Polos'
+      ''
   ).trim();
 }
 
@@ -747,20 +747,11 @@ export default function HomePageScreen({
       }
     }
 
-    for (const p of products ?? []) {
-      const pName = (p.name || '').trim();
-      if (!pName) continue;
-      const key = pName.toLowerCase();
-      if (!productMap.has(key)) {
-        productMap.set(key, { name: pName, totalQty: 0 });
-      }
-    }
-
     return {
       list,
       productOptions: Array.from(productMap.values()),
     };
-  }, [stocks, products]);
+  }, [stocks]);
 
   const getAvailableStockForBlockSize = useCallback(
     (block: ShirtOrderBlock, size: SizeCode): number | null => {
@@ -1760,7 +1751,7 @@ export default function HomePageScreen({
             </div>
           </div>
 
-          {/* BLOK KAOS & UKURAN (TERHUBUNG STOK KAOSLAB) */}
+          {/* BLOK KAOS & UKURAN (LANGSUNG DARI STOK KAOSLAB) */}
           {computedBlocks.map(({ block, metrics }, idx) => {
             const availableColors = Array.from(
               new Set(
@@ -1846,7 +1837,7 @@ export default function HomePageScreen({
                 {/* PILIHAN JENIS / BAHAN KAOS DARI STOK KAOSLAB */}
                 <div className="flex flex-col gap-1.5">
                   <span className="text-[11px] font-bold text-slate-600">
-                    Pilih Jenis / Bahan Kaos (Stok KaosLab):
+                    Pilih Jenis / Bahan Kaos (dari Stok KaosLab):
                   </span>
                   {stockCatalog.productOptions.length > 0 ? (
                     <div className="flex items-center gap-2 flex-wrap">
@@ -1872,15 +1863,14 @@ export default function HomePageScreen({
                               color: active ? PALETTE.white : PALETTE.navy,
                             }}
                           >
-                            {opt.name}
-                            {opt.totalQty > 0 ? ` (${opt.totalQty} pcs)` : ''}
+                            {opt.name} ({opt.totalQty} pcs)
                           </button>
                         );
                       })}
                     </div>
                   ) : (
                     <span className="text-[11px] text-slate-400">
-                      Belum ada data stok di tab Stok KaosLab.
+                      Stok kaos di KaosLab belum tersedia.
                     </span>
                   )}
                 </div>
@@ -1888,7 +1878,7 @@ export default function HomePageScreen({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="flex flex-col gap-1 min-w-0">
                     <label className="text-[11px] font-bold text-slate-600">
-                      Nama Produk / Jenis Kaos Terpilih
+                      Jenis / Nama Kaos Terpilih
                     </label>
                     <input
                       type="text"
@@ -1896,7 +1886,7 @@ export default function HomePageScreen({
                       onChange={(e) =>
                         handleSelectStockProduct(block.id, e.target.value)
                       }
-                      placeholder="Klik pilihan di atas atau ketik manual"
+                      placeholder="Pilih jenis kaos dari daftar di atas"
                       className="w-full min-w-0 rounded-xl border px-3 py-2 text-sm outline-none transition focus:border-pink-500 focus:ring-2 focus:ring-pink-500/15"
                       style={{ borderColor: PALETTE.border }}
                     />
