@@ -76,6 +76,7 @@ const SPLASH_DURATION_MS = 1100;
 const AUTH_SESSION_STORAGE_KEY = '@kaoslab:auth_session_v1';
 const DELETED_ACCOUNTS_STORAGE_KEY = '@kaoslab:deleted_account_ids_v1';
 const DELETED_ORDERS_STORAGE_KEY = '@kaoslab:deleted_order_ids_v1';
+const STOCK_ENTRIES_STORAGE_KEY = 'kaoslab_stock_entries_v2';
 const AUDIT_BRAND_NAME = 'KAOSLAB';
 
 const PND_ACCENT = {
@@ -144,6 +145,36 @@ function writeIdSetToLocalStorage(key: string, ids: Set<string>): void {
     }
   } catch {
     // Abaikan error tulis storage
+  }
+}
+
+function readStocksFromLocalStorage(): StockItem[] {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(STOCK_ENTRIES_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed as StockItem[];
+        }
+      }
+    }
+  } catch {
+    // Abaikan error baca stok lokal
+  }
+  return [];
+}
+
+function writeStocksToLocalStorage(items: StockItem[]): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(
+        STOCK_ENTRIES_STORAGE_KEY,
+        JSON.stringify(items)
+      );
+    }
+  } catch {
+    // Abaikan error simpan stok lokal
   }
 }
 
@@ -882,8 +913,7 @@ function KaosLabShell({
 export default function App() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [publicView, setPublicView] = useState<'HOME' | 'LOGIN'>('HOME');
-  const [, setPreferredLoginRole] =
-    useState<StaffLoginRole>('STAFF');
+  const [, setPreferredLoginRole] = useState<StaffLoginRole>('STAFF');
 
   const [staffAccounts, setUserAccounts] = useState<KaosLabUserAccount[]>(
     DEFAULT_OWNER_ACCOUNTS
@@ -895,7 +925,9 @@ export default function App() {
   const [pricingConfig, setPricingConfig] = useState<PricingConfig>(
     DEFAULT_PRICING_CONFIG
   );
-  const [stocks, setStocks] = useState<StockItem[]>([]);
+  const [stocks, setStocks] = useState<StockItem[]>(() =>
+    readStocksFromLocalStorage()
+  );
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [cashExpenses, setCashExpenses] = useState<CashExpenseRecord[]>([]);
   const [debtsReceivables, setDebtsReceivables] = useState<
@@ -929,6 +961,70 @@ export default function App() {
     readIdSetFromLocalStorage(DELETED_ORDERS_STORAGE_KEY)
   );
 
+  const actorRole: KaosLabRole = useMemo(() => {
+    if (!session) return 'STAFF';
+    if (session.kaosLabRole) return session.kaosLabRole;
+    return session.role === 'ADMIN' ? 'OWNER' : 'STAFF';
+  }, [session]);
+
+  const isOwner = actorRole === 'OWNER';
+
+  const operatorName = useMemo(() => {
+    if (!session) return 'Operator KaosLab';
+    const matchedAccount = session.userId
+      ? staffAccounts.find((acc) => acc.id === session.userId)
+      : undefined;
+    return resolveCleanOperatorName(
+      session.operatorName || matchedAccount?.name
+    );
+  }, [session, staffAccounts]);
+
+  const latestRef = useRef({
+    operatorName,
+    orders,
+    staffAccounts,
+    cashExpenses,
+    debtsReceivables,
+    products,
+    dtfPrices,
+    vendors,
+    pricingConfig,
+    stocks,
+    priceLogs,
+  });
+
+  useEffect(() => {
+    latestRef.current = {
+      operatorName,
+      orders,
+      staffAccounts,
+      cashExpenses,
+      debtsReceivables,
+      products,
+      dtfPrices,
+      vendors,
+      pricingConfig,
+      stocks,
+      priceLogs,
+    };
+  }, [
+    operatorName,
+    orders,
+    staffAccounts,
+    cashExpenses,
+    debtsReceivables,
+    products,
+    dtfPrices,
+    vendors,
+    pricingConfig,
+    stocks,
+    priceLogs,
+  ]);
+
+  useEffect(() => {
+    writeStocksToLocalStorage(stocks);
+  }, [stocks]);
+
   const withRemoteGuard = useCallback((fn: () => void) => {
     isApplyingRemoteRef.current = true;
     try {
@@ -955,52 +1051,6 @@ export default function App() {
       deletedOrderIdsRef.current
     );
   }, []);
-
-  const actorRole: KaosLabRole = useMemo(() => {
-    if (!session) return 'STAFF';
-    if (session.kaosLabRole) return session.kaosLabRole;
-    return session.role === 'ADMIN' ? 'OWNER' : 'STAFF';
-  }, [session]);
-
-  const isOwner = actorRole === 'OWNER';
-
-  const operatorName = useMemo(() => {
-    if (!session) return 'Operator KaosLab';
-    const matchedAccount = session.userId
-      ? staffAccounts.find((acc) => acc.id === session.userId)
-      : undefined;
-    return resolveCleanOperatorName(
-      session.operatorName || matchedAccount?.name
-    );
-  }, [session, staffAccounts]);
-
-  const latestRef = useRef({
-    orders,
-    staffAccounts,
-    cashExpenses,
-    debtsReceivables,
-    products,
-    dtfPrices,
-    vendors,
-    pricingConfig,
-    stocks,
-    priceLogs,
-    operatorName,
-  });
-
-  latestRef.current = {
-    orders,
-    staffAccounts,
-    cashExpenses,
-    debtsReceivables,
-    products,
-    dtfPrices,
-    vendors,
-    pricingConfig,
-    stocks,
-    priceLogs,
-    operatorName,
-  };
 
   useEffect(() => {
     let mounted = true;
@@ -1056,7 +1106,14 @@ export default function App() {
           setVendors(saved.vendors);
         }
         if (saved.pricingConfig) setPricingConfig(saved.pricingConfig);
-        if (Array.isArray(saved.stocks)) setStocks(saved.stocks);
+        if (Array.isArray(saved.stocks) && saved.stocks.length > 0) {
+          setStocks(saved.stocks);
+        } else {
+          const localSavedStocks = readStocksFromLocalStorage();
+          if (localSavedStocks.length > 0) {
+            setStocks(localSavedStocks);
+          }
+        }
         if (Array.isArray(saved.priceLogs)) setPriceLogs(saved.priceLogs);
         if (saved.lanSettings) {
           setLanEnabled(Boolean(saved.lanSettings.enabled));
@@ -1197,7 +1254,7 @@ export default function App() {
           setPricingConfig(snapshot.pricingConfig);
         }
 
-        if (Array.isArray(snapshot.stocks)) {
+        if (Array.isArray(snapshot.stocks) && snapshot.stocks.length > 0) {
           setStocks(snapshot.stocks ?? []);
         }
 
@@ -1569,6 +1626,7 @@ export default function App() {
             vendors={vendors}
             pricingConfig={pricingConfig}
             stocks={stocks}
+            onChangeStocks={setStocks}
             orders={orders}
             isAdmin={isOwner}
             whatsappAdminNumber={WHATSAPP_KAOSLAB_NUMBER}
