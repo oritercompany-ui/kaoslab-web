@@ -201,6 +201,76 @@ function formatSizeBreakdown(sizeQuantities?: SizeQuantityForm): string {
   return parts.length > 0 ? parts.join(', ') : '-';
 }
 
+function getStockQtyForItem(
+  item: StockItem,
+  size?: SizeCode,
+  sleeve?: SleeveType
+): number {
+  const anyItem = item as unknown as Record<string, unknown>;
+
+  if (
+    size &&
+    anyItem.sizeQuantities &&
+    typeof anyItem.sizeQuantities === 'object'
+  ) {
+    const sq = anyItem.sizeQuantities as Record<string, unknown>;
+    const v = Number(sq[size]);
+    if (Number.isFinite(v)) return Math.max(0, Math.floor(v));
+  }
+
+  if (size && anyItem.sizes && typeof anyItem.sizes === 'object') {
+    const szMap = anyItem.sizes as Record<string, unknown>;
+    const entry = szMap[size];
+    if (typeof entry === 'number' && Number.isFinite(entry)) {
+      return Math.max(0, Math.floor(entry));
+    }
+    if (entry && typeof entry === 'object') {
+      const eObj = entry as Record<string, unknown>;
+      const q = Number(eObj.qty ?? eObj.stock ?? eObj.quantity ?? 0);
+      if (Number.isFinite(q)) return Math.max(0, Math.floor(q));
+    }
+  }
+
+  if (
+    size &&
+    typeof anyItem.size === 'string' &&
+    anyItem.size.toUpperCase() === size
+  ) {
+    const q = Number(anyItem.qty ?? anyItem.stock ?? anyItem.quantity ?? 0);
+    if (Number.isFinite(q)) return Math.max(0, Math.floor(q));
+  }
+
+  if (
+    sleeve &&
+    typeof anyItem.sleeve === 'string' &&
+    anyItem.sleeve === sleeve
+  ) {
+    const q = Number(anyItem.qty ?? anyItem.stock ?? anyItem.quantity ?? 0);
+    if (Number.isFinite(q)) return Math.max(0, Math.floor(q));
+  }
+
+  const fallbackQty = Number(
+    anyItem.qty ?? anyItem.stock ?? anyItem.quantity ?? anyItem.totalQty ?? 0
+  );
+  return Number.isFinite(fallbackQty) ? Math.max(0, Math.floor(fallbackQty)) : 0;
+}
+
+function getStockProductLabel(item: StockItem): string {
+  const anyItem = item as unknown as Record<string, unknown>;
+  return String(
+    anyItem.productName ??
+      anyItem.name ??
+      anyItem.fabric ??
+      anyItem.title ??
+      'Kaos Polos'
+  ).trim();
+}
+
+function getStockColorLabel(item: StockItem): string {
+  const anyItem = item as unknown as Record<string, unknown>;
+  return String(anyItem.color ?? anyItem.warna ?? '').trim();
+}
+
 function buildOrderWhatsAppMessage(params: {
   order: OrderRecord;
   brandName: string;
@@ -586,6 +656,8 @@ export default function HomePageScreen({
   dtfPrices,
   vendors,
   pricingConfig,
+  stocks = [],
+  onChangeStocks,
   orders = [],
   editingOrder,
   onClearEditingOrder,
@@ -640,6 +712,39 @@ export default function HomePageScreen({
   const cleanWaAdmin = useMemo(
     () => normalizeCustomerWhatsAppNumber(whatsappAdminNumber) || '082319273113',
     [whatsappAdminNumber]
+  );
+
+  const stockCatalog = useMemo(() => {
+    const list = Array.isArray(stocks) ? stocks : [];
+    const productNames = Array.from(
+      new Set(list.map(getStockProductLabel).filter(Boolean))
+    );
+    return { list, productNames };
+  }, [stocks]);
+
+  const getAvailableStockForBlockSize = useCallback(
+    (block: ShirtOrderBlock, size: SizeCode): number | null => {
+      if (!Array.isArray(stocks) || stocks.length === 0) return null;
+      const prodKey = (block.productName || '').trim().toLowerCase();
+      const colorKey = (block.color || '').trim().toLowerCase();
+
+      const matching = stocks.filter((st) => {
+        const sProd = getStockProductLabel(st).toLowerCase();
+        const sColor = getStockColorLabel(st).toLowerCase();
+        const prodMatch =
+          !prodKey || sProd === prodKey || sProd.includes(prodKey);
+        const colorMatch = !colorKey || !sColor || sColor === colorKey;
+        return prodMatch && colorMatch;
+      });
+
+      if (matching.length === 0) return null;
+
+      return matching.reduce(
+        (sum, st) => sum + getStockQtyForItem(st, size, block.sleeve),
+        0
+      );
+    },
+    [stocks]
   );
 
   const handlePrevSlide = useCallback(() => {
@@ -895,6 +1000,45 @@ export default function HomePageScreen({
     []
   );
 
+  const handleSelectStockProduct = useCallback(
+    (blockId: string, chosenName: string) => {
+      const matchedStock = (stocks ?? []).find(
+        (st) =>
+          getStockProductLabel(st).toLowerCase() ===
+          chosenName.trim().toLowerCase()
+      );
+      const matchedProd = products.find(
+        (p) =>
+          p.name.trim().toLowerCase() === chosenName.trim().toLowerCase() ||
+          (matchedStock &&
+            p.id ===
+              (matchedStock as unknown as Record<string, unknown>).productId)
+      );
+      const stObj = (matchedStock ?? {}) as unknown as Record<string, unknown>;
+
+      updateShirtBlock(blockId, (blk) => ({
+        ...blk,
+        productName: chosenName,
+        productId:
+          matchedProd?.id ||
+          (typeof stObj.productId === 'string'
+            ? stObj.productId
+            : blk.productId),
+        fabric:
+          matchedProd?.fabric ||
+          (typeof stObj.fabric === 'string' ? stObj.fabric : blk.fabric),
+        gramasi:
+          matchedProd?.gramasi ||
+          (typeof stObj.gramasi === 'string' ? stObj.gramasi : blk.gramasi),
+        color:
+          blk.color ||
+          (matchedStock ? getStockColorLabel(matchedStock) : blk.color),
+        customShirtPrice: matchedProd?.retailPrice ?? blk.customShirtPrice,
+      }));
+    },
+    [stocks, products, updateShirtBlock]
+  );
+
   const handleSizeQtyChange = useCallback(
     (blockId: string, size: SizeCode, rawText: string) => {
       const cleaned = rawText.replace(/[^\d]/g, '');
@@ -912,6 +1056,24 @@ export default function HomePageScreen({
       });
     },
     [updateShirtBlock]
+  );
+
+  const handleSizeQtyChangeWithStock = useCallback(
+    (block: ShirtOrderBlock, size: SizeCode, rawText: string) => {
+      const cleaned = rawText.replace(/[^\d]/g, '');
+      let num = cleaned === '' ? 0 : Math.max(0, parseInt(cleaned, 10) || 0);
+      const avail = getAvailableStockForBlockSize(block, size);
+
+      if (avail !== null && num > avail) {
+        num = avail;
+        window.alert(
+          `Stok ${block.productName || 'kaos'} (${block.color || 'semua warna'}) ukuran ${size} tersisa ${avail} pcs.`
+        );
+      }
+
+      handleSizeQtyChange(block.id, size, String(num));
+    },
+    [getAvailableStockForBlockSize, handleSizeQtyChange]
   );
 
   const handleAddDtfSide = useCallback(
@@ -1080,6 +1242,79 @@ export default function HomePageScreen({
         onOrderCreated(record);
       }
 
+      if (
+        nextStatus !== 'DRAFT' &&
+        onChangeStocks &&
+        Array.isArray(stocks) &&
+        stocks.length > 0
+      ) {
+        onChangeStocks((prevStocks) =>
+          prevStocks.map((st) => {
+            const sProd = getStockProductLabel(st).toLowerCase();
+            const sColor = getStockColorLabel(st).toLowerCase();
+            let deductTotal = 0;
+
+            for (const blk of enrichedBlocks) {
+              const bProd = (blk.productName || '').trim().toLowerCase();
+              const bColor = (blk.color || '').trim().toLowerCase();
+              const prodMatch =
+                Boolean(bProd) && (sProd === bProd || sProd.includes(bProd));
+              const colorMatch = !bColor || !sColor || sColor === bColor;
+              if (!prodMatch || !colorMatch) continue;
+
+              for (const sz of ALL_SIZES) {
+                const q = Math.max(
+                  0,
+                  Math.floor(Number(blk.sizeQuantities?.[sz] ?? 0))
+                );
+                if (q > 0) deductTotal += q;
+              }
+            }
+
+            if (deductTotal <= 0) return st;
+
+            const stAny = st as unknown as Record<string, unknown>;
+            if (
+              stAny.sizeQuantities &&
+              typeof stAny.sizeQuantities === 'object'
+            ) {
+              const nextSq = {
+                ...(stAny.sizeQuantities as Record<string, number>),
+              };
+              let rem = deductTotal;
+              for (const sz of ALL_SIZES) {
+                if (rem <= 0) break;
+                const cur = Math.max(0, Math.floor(Number(nextSq[sz] ?? 0)));
+                const take = Math.min(cur, rem);
+                nextSq[sz] = cur - take;
+                rem -= take;
+              }
+              const nextTotal = ALL_SIZES.reduce(
+                (acc, s) =>
+                  acc + Math.max(0, Math.floor(Number(nextSq[s] ?? 0))),
+                0
+              );
+              return {
+                ...st,
+                sizeQuantities: nextSq as SizeQuantityForm,
+                ...(typeof stAny.qty === 'number' ? { qty: nextTotal } : {}),
+                ...(typeof stAny.stock === 'number'
+                  ? { stock: nextTotal }
+                  : {}),
+              };
+            }
+
+            if (typeof stAny.qty === 'number') {
+              return { ...st, qty: Math.max(0, stAny.qty - deductTotal) };
+            }
+            if (typeof stAny.stock === 'number') {
+              return { ...st, stock: Math.max(0, stAny.stock - deductTotal) };
+            }
+            return st;
+          })
+        );
+      }
+
       if (!asDraft && cleanWaAdmin) {
         const formattedSummary = buildOrderWhatsAppMessage({
           order: record,
@@ -1129,6 +1364,8 @@ export default function HomePageScreen({
       cleanIgHandle,
       onUpdateOrder,
       onOrderCreated,
+      onChangeStocks,
+      stocks,
       resetForm,
       onNavigateToList,
     ]
@@ -1474,277 +1711,326 @@ export default function HomePageScreen({
             </div>
           </div>
 
-          {/* BLOK KAOS & UKURAN */}
-          {computedBlocks.map(({ block, metrics }, idx) => (
-            <div
-              key={block.id}
-              className="rounded-[18px] sm:rounded-[20px] p-3.5 sm:p-5 border flex flex-col gap-3.5 sm:gap-4 shadow-xs"
-              style={{
-                backgroundColor: PALETTE.white,
-                borderColor: PALETTE.navyBorder,
-              }}
-            >
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2">
-                  <span
-                    className="text-xs font-extrabold px-2.5 py-1 rounded-lg text-white"
-                    style={{ backgroundColor: PALETTE.pink }}
-                  >
-                    Model #{idx + 1}
-                  </span>
-                  <span
-                    className="text-xs font-bold"
-                    style={{ color: PALETTE.muted }}
-                  >
-                    {metrics.totalQty} pcs
-                  </span>
-                </div>
+          {/* BLOK KAOS & UKURAN (TERHUBUNG STOK KAOSLAB) */}
+          {computedBlocks.map(({ block, metrics }, idx) => {
+            const availableColors = Array.from(
+              new Set(
+                stockCatalog.list
+                  .filter((st) => {
+                    const pKey = (block.productName || '').trim().toLowerCase();
+                    if (!pKey) return true;
+                    return getStockProductLabel(st)
+                      .toLowerCase()
+                      .includes(pKey);
+                  })
+                  .map(getStockColorLabel)
+                  .filter(Boolean)
+              )
+            );
 
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={handleAddShirtBlock}
-                    className="text-[11px] font-extrabold px-2.5 py-1.5 rounded-lg cursor-pointer transition hover:opacity-90"
-                    style={{
-                      backgroundColor: PALETTE.navySoft,
-                      color: PALETTE.navy,
-                    }}
-                  >
-                    + Tambah Blok
-                  </button>
+            return (
+              <div
+                key={block.id}
+                className="rounded-[18px] sm:rounded-[20px] p-3.5 sm:p-5 border flex flex-col gap-3.5 sm:gap-4 shadow-xs"
+                style={{
+                  backgroundColor: PALETTE.white,
+                  borderColor: PALETTE.navyBorder,
+                }}
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="text-xs font-extrabold px-2.5 py-1 rounded-lg text-white"
+                      style={{ backgroundColor: PALETTE.pink }}
+                    >
+                      Model #{idx + 1}
+                    </span>
+                    <span
+                      className="text-xs font-bold"
+                      style={{ color: PALETTE.muted }}
+                    >
+                      {metrics.totalQty} pcs
+                    </span>
+                  </div>
 
-                  <button
-                    type="button"
-                    onClick={() => handleDuplicateShirtBlock(block.id)}
-                    className="text-[11px] font-extrabold px-2.5 py-1.5 rounded-lg cursor-pointer transition hover:opacity-90"
-                    style={{
-                      backgroundColor: PALETTE.pinkSoft,
-                      color: PALETTE.pinkDark,
-                    }}
-                  >
-                    Duplikat
-                  </button>
-
-                  {shirtBlocks.length > 1 && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
                     <button
                       type="button"
-                      onClick={() => handleRemoveShirtBlock(block.id)}
-                      className="text-[11px] font-bold px-2.5 py-1.5 rounded-lg cursor-pointer transition hover:opacity-90"
+                      onClick={handleAddShirtBlock}
+                      className="text-[11px] font-extrabold px-2.5 py-1.5 rounded-lg cursor-pointer transition hover:opacity-90"
                       style={{
-                        backgroundColor: PALETTE.roseSoft,
-                        color: PALETTE.rose,
+                        backgroundColor: PALETTE.navySoft,
+                        color: PALETTE.navy,
                       }}
                     >
-                      Hapus
+                      + Tambah Blok
                     </button>
-                  )}
-                </div>
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="flex flex-col gap-1 min-w-0">
-                  <label className="text-[11px] font-bold text-slate-600">
-                    Nama Produk
-                  </label>
-                  <input
-                    type="text"
-                    value={block.productName ?? ''}
-                    onChange={(e) =>
-                      updateShirtBlock(block.id, (blk) => ({
-                        ...blk,
-                        productName: e.target.value,
-                      }))
-                    }
-                    placeholder="Contoh: Kaos Cotton Combed 24s"
-                    className="w-full min-w-0 rounded-xl border px-3 py-2 text-sm outline-none transition focus:border-pink-500 focus:ring-2 focus:ring-pink-500/15"
-                    style={{ borderColor: PALETTE.border }}
-                  />
-                </div>
-                <div className="flex flex-col gap-1 min-w-0">
-                  <label className="text-[11px] font-bold text-slate-600">
-                    Warna
-                  </label>
-                  <input
-                    type="text"
-                    value={block.color ?? ''}
-                    onChange={(e) =>
-                      updateShirtBlock(block.id, (blk) => ({
-                        ...blk,
-                        color: e.target.value,
-                      }))
-                    }
-                    placeholder="Contoh: Hitam / Putih"
-                    className="w-full min-w-0 rounded-xl border px-3 py-2 text-sm outline-none transition focus:border-pink-500 focus:ring-2 focus:ring-pink-500/15"
-                    style={{ borderColor: PALETTE.border }}
-                  />
-                </div>
-              </div>
-
-              {/* LENGAN */}
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-[11px] font-bold text-slate-600">
-                  Lengan:
-                </span>
-                {SLEEVE_OPTIONS.map((sl) => {
-                  const active = block.sleeve === sl;
-                  return (
                     <button
-                      key={sl}
                       type="button"
-                      onClick={() =>
-                        updateShirtBlock(block.id, (blk) => ({
-                          ...blk,
-                          sleeve: blk.sleeve === sl ? ('' as SleeveType) : sl,
-                        }))
-                      }
-                      className="px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer transition"
+                      onClick={() => handleDuplicateShirtBlock(block.id)}
+                      className="text-[11px] font-extrabold px-2.5 py-1.5 rounded-lg cursor-pointer transition hover:opacity-90"
                       style={{
-                        backgroundColor: active
-                          ? PALETTE.pinkSoft
-                          : PALETTE.white,
-                        borderColor: active
-                          ? PALETTE.pink
-                          : PALETTE.border,
-                        color: active ? PALETTE.pinkDark : PALETTE.muted,
+                        backgroundColor: PALETTE.pinkSoft,
+                        color: PALETTE.pinkDark,
                       }}
                     >
-                      {sl}
+                      Duplikat
                     </button>
-                  );
-                })}
-              </div>
 
-              {/* GRID UKURAN S-6XL */}
-              <div className="flex flex-col gap-1.5">
-                <span className="text-[11px] font-bold text-slate-600">
-                  Jumlah per Ukuran (pcs)
-                </span>
-                <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 gap-1.5 sm:gap-2">
-                  {ALL_SIZES.map((sz) => {
-                    const qty = block.sizeQuantities?.[sz] ?? 0;
-                    return (
-                      <div
-                        key={sz}
-                        className="min-w-0 rounded-xl border p-1.5 sm:p-2 flex flex-col items-center gap-1 transition"
+                    {shirtBlocks.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveShirtBlock(block.id)}
+                        className="text-[11px] font-bold px-2.5 py-1.5 rounded-lg cursor-pointer transition hover:opacity-90"
                         style={{
-                          borderColor:
-                            qty > 0 ? PALETTE.pink : PALETTE.border,
-                          backgroundColor:
-                            qty > 0 ? PALETTE.pinkSoft : PALETTE.surface,
+                          backgroundColor: PALETTE.roseSoft,
+                          color: PALETTE.rose,
                         }}
                       >
-                        <span className="text-[11px] font-extrabold text-slate-700">
-                          {sz}
-                        </span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          value={qty > 0 ? String(qty) : ''}
-                          onChange={(e) =>
-                            handleSizeQtyChange(block.id, sz, e.target.value)
-                          }
-                          placeholder="0"
-                          className="w-full min-w-0 text-center rounded-lg border bg-white py-1 text-xs font-bold outline-none focus:border-pink-500"
-                          style={{ borderColor: PALETTE.border }}
-                        />
-                      </div>
+                        Hapus
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-1 min-w-0">
+                    <label className="text-[11px] font-bold text-slate-600">
+                      Nama Produk (Stok KaosLab)
+                    </label>
+                    <input
+                      type="text"
+                      list={`stock-products-${block.id}`}
+                      value={block.productName ?? ''}
+                      onChange={(e) =>
+                        handleSelectStockProduct(block.id, e.target.value)
+                      }
+                      placeholder="Pilih atau ketik nama kaos..."
+                      className="w-full min-w-0 rounded-xl border px-3 py-2 text-sm outline-none transition focus:border-pink-500 focus:ring-2 focus:ring-pink-500/15"
+                      style={{ borderColor: PALETTE.border }}
+                    />
+                    <datalist id={`stock-products-${block.id}`}>
+                      {stockCatalog.productNames.map((pName) => (
+                        <option key={pName} value={pName} />
+                      ))}
+                    </datalist>
+                  </div>
+
+                  <div className="flex flex-col gap-1 min-w-0">
+                    <label className="text-[11px] font-bold text-slate-600">
+                      Warna
+                    </label>
+                    <input
+                      type="text"
+                      list={`stock-colors-${block.id}`}
+                      value={block.color ?? ''}
+                      onChange={(e) =>
+                        updateShirtBlock(block.id, (blk) => ({
+                          ...blk,
+                          color: e.target.value,
+                        }))
+                      }
+                      placeholder="Contoh: Hitam / Putih"
+                      className="w-full min-w-0 rounded-xl border px-3 py-2 text-sm outline-none transition focus:border-pink-500 focus:ring-2 focus:ring-pink-500/15"
+                      style={{ borderColor: PALETTE.border }}
+                    />
+                    <datalist id={`stock-colors-${block.id}`}>
+                      {availableColors.map((col) => (
+                        <option key={col} value={col} />
+                      ))}
+                    </datalist>
+                  </div>
+                </div>
+
+                {/* LENGAN */}
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[11px] font-bold text-slate-600">
+                    Lengan:
+                  </span>
+                  {SLEEVE_OPTIONS.map((sl) => {
+                    const active = block.sleeve === sl;
+                    return (
+                      <button
+                        key={sl}
+                        type="button"
+                        onClick={() =>
+                          updateShirtBlock(block.id, (blk) => ({
+                            ...blk,
+                            sleeve:
+                              blk.sleeve === sl ? ('' as SleeveType) : sl,
+                          }))
+                        }
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer transition"
+                        style={{
+                          backgroundColor: active
+                            ? PALETTE.pinkSoft
+                            : PALETTE.white,
+                          borderColor: active ? PALETTE.pink : PALETTE.border,
+                          color: active ? PALETTE.pinkDark : PALETTE.muted,
+                        }}
+                      >
+                        {sl}
+                      </button>
                     );
                   })}
                 </div>
-              </div>
 
-              {/* SISI SABLON DTF */}
-              <div className="flex flex-col gap-2.5 pt-3 border-t border-slate-100">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-extrabold text-slate-800">
-                    Sisi Sablon DTF
+                {/* GRID UKURAN S-6XL + INFO STOK */}
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11px] font-bold text-slate-600">
+                    Jumlah per Ukuran (pcs)
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => handleAddDtfSide(block.id)}
-                    className="text-[11px] font-extrabold px-2.5 py-1.5 rounded-lg cursor-pointer transition hover:opacity-90"
-                    style={{
-                      backgroundColor: PALETTE.navySoft,
-                      color: PALETTE.navy,
-                    }}
-                  >
-                    + Tambah Sisi
-                  </button>
-                </div>
-
-                {block.dtfSides.map((side) => (
-                  <div
-                    key={side.id}
-                    className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 items-center"
-                  >
-                    <select
-                      value={side.position ?? ''}
-                      onChange={(e) =>
-                        handleUpdateDtfSide(block.id, side.id, {
-                          position: e.target.value,
-                        })
-                      }
-                      className="w-full min-w-0 sm:col-span-6 rounded-lg border bg-white px-2.5 py-2 text-xs font-semibold outline-none focus:border-pink-500"
-                      style={{ borderColor: PALETTE.border }}
-                    >
-                      <option value="">-- Pilih Posisi Sablon --</option>
-                      {positionOptions.map((pos) => (
-                        <option key={pos} value={pos}>
-                          {pos}
-                        </option>
-                      ))}
-                    </select>
-
-                    <select
-                      value={side.dtfCode ?? ''}
-                      onChange={(e) =>
-                        handleUpdateDtfSide(block.id, side.id, {
-                          dtfCode: e.target.value
-                            ? toDtfSizeCode(e.target.value)
-                            : ('' as DtfSizeCode),
-                          printSizeLabel: e.target.value,
-                        })
-                      }
-                      className="w-full min-w-0 sm:col-span-4 rounded-lg border bg-white px-2.5 py-2 text-xs font-semibold outline-none focus:border-pink-500"
-                      style={{ borderColor: PALETTE.border }}
-                    >
-                      <option value="">-- Ukuran DTF --</option>
-                      {DTF_SIZE_CODES.map((code) => (
-                        <option key={code} value={code}>
-                          {code}
-                        </option>
-                      ))}
-                    </select>
-
-                    <div className="sm:col-span-2 flex justify-end">
-                      {block.dtfSides.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveDtfSide(block.id, side.id)}
-                          className="w-full sm:w-auto text-[11px] font-bold px-2.5 py-1.5 rounded-lg cursor-pointer transition hover:opacity-90"
+                  <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 gap-1.5 sm:gap-2">
+                    {ALL_SIZES.map((sz) => {
+                      const qty = block.sizeQuantities?.[sz] ?? 0;
+                      const availStock = getAvailableStockForBlockSize(
+                        block,
+                        sz
+                      );
+                      return (
+                        <div
+                          key={sz}
+                          className="min-w-0 rounded-xl border p-1.5 sm:p-2 flex flex-col items-center gap-1 transition"
                           style={{
-                            backgroundColor: PALETTE.roseSoft,
-                            color: PALETTE.rose,
+                            borderColor:
+                              qty > 0 ? PALETTE.pink : PALETTE.border,
+                            backgroundColor:
+                              qty > 0 ? PALETTE.pinkSoft : PALETTE.surface,
                           }}
                         >
-                          Hapus
-                        </button>
-                      )}
-                    </div>
+                          <span className="text-[11px] font-extrabold text-slate-700">
+                            {sz}
+                          </span>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={qty > 0 ? String(qty) : ''}
+                            onChange={(e) =>
+                              handleSizeQtyChangeWithStock(
+                                block,
+                                sz,
+                                e.target.value
+                              )
+                            }
+                            placeholder="0"
+                            className="w-full min-w-0 text-center rounded-lg border bg-white py-1 text-xs font-bold outline-none focus:border-pink-500"
+                            style={{ borderColor: PALETTE.border }}
+                          />
+                          {availStock !== null && (
+                            <span
+                              className="text-[10px] font-bold"
+                              style={{
+                                color:
+                                  availStock > 0
+                                    ? PALETTE.muted
+                                    : PALETTE.rose,
+                              }}
+                            >
+                              Stok: {availStock}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
-                ))}
-              </div>
+                </div>
 
-              <div className="flex items-center justify-between pt-2.5 border-t border-slate-100 text-xs">
-                <span className="text-slate-500 font-semibold">
-                  Jumlah Model #{idx + 1}
-                </span>
-                <span className="text-sm font-black text-slate-900">
-                  {metrics.totalQty} pcs
-                </span>
+                {/* SISI SABLON DTF */}
+                <div className="flex flex-col gap-2.5 pt-3 border-t border-slate-100">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-slate-800">
+                      Sisi Sablon DTF
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleAddDtfSide(block.id)}
+                      className="text-[11px] font-extrabold px-2.5 py-1.5 rounded-lg cursor-pointer transition hover:opacity-90"
+                      style={{
+                        backgroundColor: PALETTE.navySoft,
+                        color: PALETTE.navy,
+                      }}
+                    >
+                      + Tambah Sisi
+                    </button>
+                  </div>
+
+                  {block.dtfSides.map((side) => (
+                    <div
+                      key={side.id}
+                      className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 items-center"
+                    >
+                      <select
+                        value={side.position ?? ''}
+                        onChange={(e) =>
+                          handleUpdateDtfSide(block.id, side.id, {
+                            position: e.target.value,
+                          })
+                        }
+                        className="w-full min-w-0 sm:col-span-6 rounded-lg border bg-white px-2.5 py-2 text-xs font-semibold outline-none focus:border-pink-500"
+                        style={{ borderColor: PALETTE.border }}
+                      >
+                        <option value="">-- Pilih Posisi Sablon --</option>
+                        {positionOptions.map((pos) => (
+                          <option key={pos} value={pos}>
+                            {pos}
+                          </option>
+                        ))}
+                      </select>
+
+                      <select
+                        value={side.dtfCode ?? ''}
+                        onChange={(e) =>
+                          handleUpdateDtfSide(block.id, side.id, {
+                            dtfCode: e.target.value
+                              ? toDtfSizeCode(e.target.value)
+                              : ('' as DtfSizeCode),
+                            printSizeLabel: e.target.value,
+                          })
+                        }
+                        className="w-full min-w-0 sm:col-span-4 rounded-lg border bg-white px-2.5 py-2 text-xs font-semibold outline-none focus:border-pink-500"
+                        style={{ borderColor: PALETTE.border }}
+                      >
+                        <option value="">-- Ukuran DTF --</option>
+                        {DTF_SIZE_CODES.map((code) => (
+                          <option key={code} value={code}>
+                            {code}
+                          </option>
+                        ))}
+                      </select>
+
+                      <div className="sm:col-span-2 flex justify-end">
+                        {block.dtfSides.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleRemoveDtfSide(block.id, side.id)
+                            }
+                            className="w-full sm:w-auto text-[11px] font-bold px-2.5 py-1.5 rounded-lg cursor-pointer transition hover:opacity-90"
+                            style={{
+                              backgroundColor: PALETTE.roseSoft,
+                              color: PALETTE.rose,
+                            }}
+                          >
+                            Hapus
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-between pt-2.5 border-t border-slate-100 text-xs">
+                  <span className="text-slate-500 font-semibold">
+                    Jumlah Model #{idx + 1}
+                  </span>
+                  <span className="text-sm font-black text-slate-900">
+                    {metrics.totalQty} pcs
+                  </span>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
 
           <button
             type="button"
@@ -1844,7 +2130,7 @@ export default function HomePageScreen({
                 3. Pembayaran &amp; Target Selesai
               </div>
 
-                            <div className="flex flex-col gap-1">
+              <div className="flex flex-col gap-1">
                 <span className="text-[11px] font-bold text-slate-600">
                   Metode Bayar
                 </span>
@@ -1861,9 +2147,7 @@ export default function HomePageScreen({
                           backgroundColor: active
                             ? PALETTE.navySoft
                             : PALETTE.white,
-                          borderColor: active
-                            ? PALETTE.navy
-                            : PALETTE.border,
+                          borderColor: active ? PALETTE.navy : PALETTE.border,
                           color: active ? PALETTE.navy : PALETTE.muted,
                         }}
                       >
