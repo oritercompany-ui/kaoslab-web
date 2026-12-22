@@ -635,8 +635,8 @@ export default function OrderScreen({
     } else {
       const rebuiltSizeQty: SizeQuantityForm = {};
       for (const it of editingOrder.items ?? []) {
-        rebuiltSizeQty[it.size] =
-          (rebuiltSizeQty[it.size] ?? 0) + (it.qty || 0);
+        const cur = Number(rebuiltSizeQty[it.size] ?? 0) || 0;
+        rebuiltSizeQty[it.size] = cur + (Number(it.qty) || 0);
       }
       const first = editingOrder.items?.[0];
       setShirtBlocks([
@@ -851,7 +851,7 @@ export default function OrderScreen({
               (!payload.size || s.size === payload.size))
         ) ?? null;
 
-      const available =
+      const available: number =
         typeof payload.availableStock === 'number'
           ? payload.availableStock
           : matchedStock
@@ -867,7 +867,7 @@ export default function OrderScreen({
         payload.size ?? matchedStock?.size,
         'L'
       );
-      const targetColor = String(
+      const targetColor: string = String(
         payload.color ?? matchedStock?.color ?? ''
       ).trim();
 
@@ -881,17 +881,25 @@ export default function OrderScreen({
         return;
       }
 
-      const qtyToSet = Math.min(available, Math.max(1, Number(payload.qty) || 1));
+      const qtyToSet: number = Math.min(
+        available,
+        Math.max(1, Number(payload.qty) || 1)
+      );
       setStockAlertBanner('');
 
       setShirtBlocks((prev) => {
-        const baseBlock = prev[0] ?? createEmptyShirtBlock();
+        const baseBlock: ShirtOrderBlock = prev[0] ?? createEmptyShirtBlock();
+        const prevSizeMap: SizeQuantityForm = baseBlock.sizeQuantities ?? {};
+        const prevQtyForTarget: number =
+          Number(prevSizeMap[targetSize] ?? 0) || 0;
+        const nextQtyForTarget: number = Math.min(
+          available,
+          prevQtyForTarget + qtyToSet
+        );
+
         const nextSizeQty: SizeQuantityForm = {
-          ...(baseBlock.sizeQuantities ?? {}),
-          [targetSize]: Math.min(
-            available,
-            (Number(baseBlock.sizeQuantities?.[targetSize] ?? 0) || 0) + qtyToSet
-          ),
+          ...prevSizeMap,
+          [targetSize]: nextQtyForTarget,
         };
 
         const updatedFirst: ShirtOrderBlock = {
@@ -943,7 +951,7 @@ export default function OrderScreen({
         productId: String(detail.productId ?? ''),
         productName: String(detail.productName ?? ''),
         color: String(detail.color ?? ''),
-        size: detail.size ? toSizeCode(String(detail.size)) : undefined,
+        size: toSizeCode(detail.size ? String(detail.size) : undefined, 'L'),
         qty: Number(detail.qty ?? 1),
         stockId: detail.stockId ? String(detail.stockId) : undefined,
         availableStock:
