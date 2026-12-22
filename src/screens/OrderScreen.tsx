@@ -144,6 +144,13 @@ function getDefaultDeadlineIso(): string {
   return toIsoDateOnly(next);
 }
 
+function toSizeCode(raw?: string, fallback: SizeCode = 'L'): SizeCode {
+  if (raw && (ALL_SIZES as readonly string[]).includes(raw)) {
+    return raw as SizeCode;
+  }
+  return fallback;
+}
+
 function toDtfSizeCode(
   code?: string,
   fallback: DtfSizeCode = 'CUSTOM'
@@ -856,7 +863,10 @@ export default function OrderScreen({
                 payload.size
               );
 
-      const targetSize: SizeCode = payload.size ?? matchedStock?.size ?? 'L';
+      const targetSize: SizeCode = toSizeCode(
+        payload.size ?? matchedStock?.size,
+        'L'
+      );
       const targetColor = String(
         payload.color ?? matchedStock?.color ?? ''
       ).trim();
@@ -933,7 +943,7 @@ export default function OrderScreen({
         productId: String(detail.productId ?? ''),
         productName: String(detail.productName ?? ''),
         color: String(detail.color ?? ''),
-        size: detail.size as SizeCode | undefined,
+        size: detail.size ? toSizeCode(String(detail.size)) : undefined,
         qty: Number(detail.qty ?? 1),
         stockId: detail.stockId ? String(detail.stockId) : undefined,
         availableStock:
@@ -2149,7 +2159,7 @@ export default function OrderScreen({
                             typeof side.customPrice === 'number' &&
                             side.customPrice > 0
                               ? String(side.customPrice)
-                              : side.unitPrice > 0
+                              : (side.unitPrice ?? 0) > 0
                                 ? String(side.unitPrice)
                                 : ''
                           }
