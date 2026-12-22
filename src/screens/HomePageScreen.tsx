@@ -1276,44 +1276,78 @@ export default function HomePageScreen({
         updatedAt: nowIso,
       };
 
-      if (existingOrder && onUpdateOrder) {
-        onUpdateOrder(record);
-      } else {
-        onOrderCreated(record);
-      }
+      const prevWasActiveStockOrder =
+        Boolean(existingOrder) &&
+        !existingOrder?.isDraft &&
+        existingOrder?.status !== 'DRAFT' &&
+        existingOrder?.status !== 'CANCEL';
 
-      if (
-        nextStatus !== 'DRAFT' &&
-        onChangeStocks &&
-        Array.isArray(stocks) &&
-        stocks.length > 0
-      ) {
-        onChangeStocks((prevStocks) =>
-          prevStocks.map((st) => {
-            const sProd = getStockProductLabel(st).toLowerCase();
-            const sColor = getStockColorLabel(st).toLowerCase();
-            let deductTotal = 0;
+      const willDeductStock = nextStatus !== 'DRAFT' && nextStatus !== 'CANCEL';
 
-            for (const blk of enrichedBlocks) {
-              const bProd = (blk.productName || '').trim().toLowerCase();
-              const bColor = (blk.color || '').trim().toLowerCase();
-              const prodMatch =
-                Boolean(bProd) && (sProd === bProd || sProd.includes(bProd));
-              const colorMatch = !bColor || !sColor || sColor === bColor;
-              if (!prodMatch || !colorMatch) continue;
+      if (prevWasActiveStockOrder || willDeductStock) {
+        const collectQtyForStockItem = (
+          blocks: ShirtOrderBlock[],
+          st: StockItem
+        ): number => {
+          const stAny = st as unknown as Record<string, unknown>;
+          const sProd = getStockProductLabel(st).trim().toLowerCase();
+          const sColor = getStockColorLabel(st).trim().toLowerCase();
+          const sSize = String(
+            stAny.size ?? stAny.sizeCode ?? stAny.size_code ?? ''
+          )
+            .trim()
+            .toUpperCase();
 
+          let qtySum = 0;
+          for (const blk of blocks) {
+            const bProd = (blk.productName || '').trim().toLowerCase();
+            const bColor = (blk.color || '').trim().toLowerCase();
+            const prodMatch =
+              Boolean(bProd) && (sProd === bProd || sProd.includes(bProd));
+            const colorMatch = !bColor || !sColor || sColor === bColor;
+            if (!prodMatch || !colorMatch) continue;
+
+            if (sSize && (ALL_SIZES as readonly string[]).includes(sSize)) {
+              qtySum += Math.max(
+                0,
+                Math.floor(Number(blk.sizeQuantities?.[sSize as SizeCode] ?? 0))
+              );
+            } else {
               for (const sz of ALL_SIZES) {
-                const q = Math.max(
+                qtySum += Math.max(
                   0,
                   Math.floor(Number(blk.sizeQuantities?.[sz] ?? 0))
                 );
-                if (q > 0) deductTotal += q;
               }
             }
+          }
+          return qtySum;
+        };
 
-            if (deductTotal <= 0) return st;
+        const prevBlocks: ShirtOrderBlock[] =
+          prevWasActiveStockOrder && Array.isArray(existingOrder?.shirtBlocks)
+            ? existingOrder.shirtBlocks
+            : [];
+
+        const applyStockDelta = (list: StockItem[]): StockItem[] =>
+          list.map((st) => {
+            const refundQty = prevWasActiveStockOrder
+              ? collectQtyForStockItem(prevBlocks, st)
+              : 0;
+            const deductQty = willDeductStock
+              ? collectQtyForStockItem(enrichedBlocks, st)
+              : 0;
+
+            const netDelta = deductQty - refundQty;
+            if (netDelta === 0) return st;
 
             const stAny = st as unknown as Record<string, unknown>;
+            const sSize = String(
+              stAny.size ?? stAny.sizeCode ?? stAny.size_code ?? ''
+            )
+              .trim()
+              .toUpperCase();
+
             if (
               stAny.sizeQuantities &&
               typeof stAny.sizeQuantities === 'object'
@@ -1321,13 +1355,18 @@ export default function HomePageScreen({
               const nextSq = {
                 ...(stAny.sizeQuantities as Record<string, number>),
               };
-              let rem = deductTotal;
-              for (const sz of ALL_SIZES) {
-                if (rem <= 0) break;
-                const cur = Math.max(0, Math.floor(Number(nextSq[sz] ?? 0)));
-                const take = Math.min(cur, rem);
-                nextSq[sz] = cur - take;
-                rem -= take;
+              if (sSize && (ALL_SIZES as readonly string[]).includes(sSize)) {
+                const curSz = Math.max(0, Math.floor(Number(nextSq[sSize] ?? 0)));
+                nextSq[sSize] = Math.max(0, curSz - netDelta);
+              } else {
+                let rem = netDelta;
+                for (const sz of ALL_SIZES) {
+                  if (rem <= 0) break;
+                  const cur = Math.max(0, Math.floor(Number(nextSq[sz] ?? 0)));
+                  const take = Math.min(cur, rem);
+                  nextSq[sz] = cur - take;
+                  rem -= take;
+                }
               }
               const nextTotal = ALL_SIZES.reduce(
                 (acc, s) =>
@@ -1341,18 +1380,55 @@ export default function HomePageScreen({
                 ...(typeof stAny.stock === 'number'
                   ? { stock: nextTotal }
                   : {}),
+                ...(typeof stAny.quantity === 'number'
+                  ? { quantity: nextTotal }
+                  : {}),
               };
             }
 
-            if (typeof stAny.qty === 'number') {
-              return { ...st, qty: Math.max(0, stAny.qty - deductTotal) };
-            }
-            if (typeof stAny.stock === 'number') {
-              return { ...st, stock: Math.max(0, stAny.stock - deductTotal) };
-            }
-            return st;
-          })
-        );
+            const currentQty = Math.max(
+              0,
+              Number(stAny.qty ?? stAny.stock ?? stAny.quantity ?? 0) || 0
+            );
+            const nextQty = Math.max(0, currentQty - netDelta);
+
+            return {
+              ...st,
+              ...(typeof stAny.qty === 'number' ? { qty: nextQty } : {}),
+              ...(typeof stAny.stock === 'number' ? { stock: nextQty } : {}),
+              ...(typeof stAny.quantity === 'number'
+                ? { quantity: nextQty }
+                : {}),
+            };
+          });
+
+        const baseList = Array.isArray(stocks) ? stocks : [];
+        const updatedStocks = applyStockDelta(baseList);
+
+        if (onChangeStocks) {
+          onChangeStocks((prev) =>
+            applyStockDelta(
+              Array.isArray(prev) && prev.length > 0 ? prev : baseList
+            )
+          );
+        }
+
+        try {
+          if (typeof window !== 'undefined' && window.localStorage) {
+            window.localStorage.setItem(
+              'kaoslab_stock_entries_v2',
+              JSON.stringify(updatedStocks)
+            );
+          }
+        } catch {
+          // Abaikan error penyimpanan lokal
+        }
+      }
+
+      if (existingOrder && onUpdateOrder) {
+        onUpdateOrder(record);
+      } else {
+        onOrderCreated(record);
       }
 
       if (!asDraft && cleanWaAdmin) {
@@ -1869,81 +1945,58 @@ export default function HomePageScreen({
                       })}
                     </div>
                   ) : (
-                    <span className="text-[11px] text-slate-400">
-                      Stok kaos di KaosLab belum tersedia.
-                    </span>
+                    <div className="text-xs text-slate-400 italic">
+                      Belum ada data stok di KaosLabStockTab.
+                    </div>
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="flex flex-col gap-1 min-w-0">
-                    <label className="text-[11px] font-bold text-slate-600">
-                      Jenis / Nama Kaos Terpilih
-                    </label>
+                {/* WARNA KAOS */}
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[11px] font-bold text-slate-600">
+                    Warna Kaos
+                  </label>
+                  <div className="flex items-center gap-2 flex-wrap">
                     <input
                       type="text"
-                      value={block.productName ?? ''}
-                      onChange={(e) =>
-                        handleSelectStockProduct(block.id, e.target.value)
-                      }
-                      placeholder="Pilih jenis kaos dari daftar di atas"
-                      className="w-full min-w-0 rounded-xl border px-3 py-2 text-sm outline-none transition focus:border-pink-500 focus:ring-2 focus:ring-pink-500/15"
-                      style={{ borderColor: PALETTE.border }}
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1 min-w-0">
-                    <label className="text-[11px] font-bold text-slate-600">
-                      Warna Kaos
-                    </label>
-                    <input
-                      type="text"
-                      value={block.color ?? ''}
+                      value={block.color}
                       onChange={(e) =>
                         updateShirtBlock(block.id, (blk) => ({
                           ...blk,
                           color: e.target.value,
                         }))
                       }
-                      placeholder="Pilih warna di bawah atau ketik"
-                      className="w-full min-w-0 rounded-xl border px-3 py-2 text-sm outline-none transition focus:border-pink-500 focus:ring-2 focus:ring-pink-500/15"
+                      placeholder="Contoh: Hitam, Putih, Navy..."
+                      className="w-full sm:w-60 rounded-xl border bg-white px-3 py-2 text-xs font-semibold outline-none focus:border-pink-500"
                       style={{ borderColor: PALETTE.border }}
                     />
-                    {availableColors.length > 0 && (
-                      <div className="flex items-center gap-1.5 flex-wrap pt-1">
-                        {availableColors.map((col) => {
-                          const activeColor =
-                            (block.color || '').trim().toLowerCase() ===
-                            col.toLowerCase();
-                          return (
-                            <button
-                              key={col}
-                              type="button"
-                              onClick={() =>
-                                updateShirtBlock(block.id, (blk) => ({
-                                  ...blk,
-                                  color: activeColor ? '' : col,
-                                }))
-                              }
-                              className="px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition"
-                              style={{
-                                backgroundColor: activeColor
-                                  ? PALETTE.pink
-                                  : PALETTE.white,
-                                borderColor: activeColor
-                                  ? PALETTE.pink
-                                  : PALETTE.border,
-                                color: activeColor
-                                  ? PALETTE.white
-                                  : PALETTE.ink,
-                              }}
-                            >
-                              {col}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
+                    {availableColors.map((col) => {
+                      const active =
+                        (block.color || '').trim().toLowerCase() ===
+                        col.toLowerCase();
+                      return (
+                        <button
+                          key={col}
+                          type="button"
+                          onClick={() =>
+                            updateShirtBlock(block.id, (blk) => ({
+                              ...blk,
+                              color: active ? '' : col,
+                            }))
+                          }
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer transition"
+                          style={{
+                            backgroundColor: active
+                              ? PALETTE.pinkSoft
+                              : PALETTE.white,
+                            borderColor: active ? PALETTE.pink : PALETTE.border,
+                            color: active ? PALETTE.pinkDark : PALETTE.muted,
+                          }}
+                        >
+                          {col}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 

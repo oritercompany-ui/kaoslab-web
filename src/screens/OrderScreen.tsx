@@ -88,8 +88,6 @@ const ORDER_STATUS_CHOICES: readonly OrderStatus[] = [
   'CANCEL',
 ];
 
-const SLEEVE_OPTIONS: readonly SleeveType[] = ['Pendek', 'Panjang', 'CUSTOM'];
-
 const QUICK_POSITIONS = [
   'Dada Kiri',
   'Dada Kanan',
@@ -507,6 +505,7 @@ export default function OrderScreen({
   vendors,
   pricingConfig,
   stocks,
+  onChangeStocks,
   orders,
   editingOrder,
   onClearEditingOrder,
@@ -1287,6 +1286,126 @@ export default function OrderScreen({
         updatedAt: nowIso,
       };
 
+      const prevWasActiveStockOrder =
+        Boolean(existingOrder) &&
+        !existingOrder?.isDraft &&
+        existingOrder?.status !== 'DRAFT' &&
+        existingOrder?.status !== 'CANCEL';
+
+      const willDeductStock = nextStatus !== 'DRAFT' && nextStatus !== 'CANCEL';
+
+      if (prevWasActiveStockOrder || willDeductStock) {
+        const collectDeductionFromBlocks = (
+          blocks: ShirtOrderBlock[],
+          st: StockItem
+        ): number => {
+          const stAny = st as unknown as Record<string, unknown>;
+          const sProdId = String(stAny.productId ?? stAny.product_id ?? '').trim();
+          const sProdName = String(
+            stAny.productName ?? stAny.skuLabel ?? stAny.sku_label ?? ''
+          )
+            .replace(/\s*\([^)]*\)\s*$/, '')
+            .trim()
+            .toLowerCase();
+          const sColor = String(
+            stAny.color ?? stAny.colorName ?? stAny.color_name ?? ''
+          )
+            .trim()
+            .toLowerCase();
+          const sSize = String(
+            stAny.size ?? stAny.sizeCode ?? stAny.size_code ?? ''
+          )
+            .trim()
+            .toUpperCase();
+
+          let qtyToDeduct = 0;
+          for (const blk of blocks) {
+            const bProdId = (blk.productId || '').trim();
+            const bProdName = (blk.productName || '').trim().toLowerCase();
+            const bColor = (blk.color || '').trim().toLowerCase();
+
+            const prodMatch =
+              (Boolean(bProdId) && Boolean(sProdId) && bProdId === sProdId) ||
+              (Boolean(bProdName) &&
+                (sProdName === bProdName || sProdName.includes(bProdName)));
+            if (!prodMatch) continue;
+            if (bColor && sColor && sColor !== bColor) continue;
+
+            if (sSize) {
+              qtyToDeduct += Math.max(
+                0,
+                Math.floor(Number(blk.sizeQuantities?.[sSize as SizeCode] ?? 0))
+              );
+            } else {
+              for (const sz of ALL_SIZES) {
+                qtyToDeduct += Math.max(
+                  0,
+                  Math.floor(Number(blk.sizeQuantities?.[sz] ?? 0))
+                );
+              }
+            }
+          }
+          return qtyToDeduct;
+        };
+
+        const prevBlocks: ShirtOrderBlock[] =
+          prevWasActiveStockOrder && Array.isArray(existingOrder?.shirtBlocks)
+            ? existingOrder.shirtBlocks
+            : [];
+
+        const applyStockDelta = (list: StockItem[]): StockItem[] =>
+          list.map((st) => {
+            const stAny = st as unknown as Record<string, unknown>;
+            const refundQty = prevWasActiveStockOrder
+              ? collectDeductionFromBlocks(prevBlocks, st)
+              : 0;
+            const nextDeductQty = willDeductStock
+              ? collectDeductionFromBlocks(enrichedBlocks, st)
+              : 0;
+
+            const netDelta = nextDeductQty - refundQty;
+            if (netDelta === 0) return st;
+
+            const currentQty = Math.max(
+              0,
+              Number(stAny.quantity ?? stAny.qtyOnHand ?? stAny.qty_on_hand ?? 0) ||
+                0
+            );
+            const nextQty = Math.max(0, currentQty - netDelta);
+
+            return {
+              ...st,
+              quantity: nextQty,
+              qtyOnHand: nextQty,
+              qty_on_hand: nextQty,
+              updatedAt: nowIso,
+              updated_at: nowIso,
+            } as StockItem;
+          });
+
+        const baseList = Array.isArray(stocks) ? stocks : [];
+        const updatedStocks = applyStockDelta(baseList);
+
+        if (onChangeStocks) {
+          onChangeStocks((prev) =>
+            applyStockDelta(
+              Array.isArray(prev) && prev.length > 0 ? prev : baseList
+            )
+          );
+        }
+
+        try {
+          if (typeof window !== 'undefined' && window.localStorage) {
+            window.localStorage.setItem(
+              'kaoslab_stock_entries_v2',
+              JSON.stringify(updatedStocks)
+            );
+          }
+        } catch {
+          // Abaikan error penyimpanan lokal
+        }
+      }
+
       if (existingOrder) {
         onUpdateOrder(record);
       } else {
@@ -1328,6 +1447,8 @@ export default function OrderScreen({
       flattenedItems,
       orderNotes,
       operatorName,
+      stocks,
+      onChangeStocks,
       onUpdateOrder,
       onOrderCreated,
       resetForm,
@@ -1908,90 +2029,57 @@ export default function OrderScreen({
                     }}
                   />
                   <span className="text-[11px]" style={{ color: PALETTE.muted }}>
-                    Otomatis terisi saat memilih produk master, bisa diubah jika ada penyesuaian.
+                    Otomatis terisi saat memilih produk master, bisa diubah manual.
                   </span>
                 </label>
               </div>
 
+              {/* INPUT QTY PER UKURAN */}
               <div className="flex flex-col gap-1">
                 <span
                   className="text-xs font-bold"
                   style={{ color: PALETTE.muted }}
                 >
-                  Tipe Lengan
+                  Jumlah per Ukuran (pcs)
                 </span>
-                <div className="flex items-center gap-2 flex-wrap">
-                  {SLEEVE_OPTIONS.map((slv) => {
-                    const active = block.sleeve === slv;
-                    return (
-                      <button
-                        key={slv}
-                        type="button"
-                        onClick={() =>
-                          updateShirtBlock(block.id, (b) => ({
-                            ...b,
-                            sleeve: slv,
-                          }))
-                        }
-                        className="px-3 py-1.5 rounded-[10px] border text-xs font-bold cursor-pointer"
-                        style={{
-                          backgroundColor: active ? PALETTE.navy : PALETTE.white,
-                          borderColor: active
-                            ? PALETTE.navy
-                            : PALETTE.navyBorder,
-                          color: active ? PALETTE.white : PALETTE.ink,
-                        }}
-                      >
-                        {slv}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="flex flex-col gap-1">
-                <span
-                  className="text-xs font-bold"
-                  style={{ color: PALETTE.muted }}
-                >
-                  Ukuran &amp; Jumlah (pcs)
-                </span>
-                <span className="text-[11px]" style={{ color: PALETTE.muted }}>
-                  Kosongkan atau isi jumlah pcs sesuai ukuran yang dipesan (grosir aktif mulai {pricingConfig.wholesaleMinQty} pcs).
-                </span>
-                <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2 pt-0.5">
+                <div className="grid grid-cols-3 sm:grid-cols-9 gap-1.5">
                   {ALL_SIZES.map((sz) => {
-                    const qtyVal = Number(block.sizeQuantities?.[sz] ?? 0);
+                    const q = Number(block.sizeQuantities?.[sz] ?? 0) || 0;
+                    const availSz = getProductAvailableStock(
+                      metrics.matchedProduct?.id || block.productId,
+                      metrics.matchedProduct?.name || block.productName,
+                      block.color,
+                      sz
+                    );
                     return (
                       <label
                         key={sz}
-                        className="rounded-[11px] border p-2 flex flex-col gap-0.5"
+                        className="flex flex-col gap-0.5 rounded-lg border p-1.5"
                         style={{
-                          backgroundColor:
-                            qtyVal > 0 ? PALETTE.pinkSoft : PALETTE.white,
-                          borderColor:
-                            qtyVal > 0 ? PALETTE.pink : PALETTE.navyBorder,
+                          backgroundColor: PALETTE.white,
+                          borderColor: PALETTE.navyBorder,
                         }}
                       >
                         <span
-                          className="text-[11px] font-extrabold"
-                          style={{
-                            color:
-                              qtyVal > 0 ? PALETTE.pinkDark : PALETTE.navy,
-                          }}
+                          className="text-[10px] font-extrabold text-center"
+                          style={{ color: PALETTE.navy }}
                         >
-                          {sz}
+                          {sz} ({availSz})
                         </span>
                         <input
                           type="text"
                           inputMode="numeric"
-                          value={qtyVal > 0 ? String(qtyVal) : ''}
+                          value={q > 0 ? String(q) : ''}
                           onChange={(e) =>
                             handleSizeQtyChange(block.id, sz, e.target.value)
                           }
                           placeholder="0"
-                          className="w-full text-sm font-bold outline-none bg-transparent py-0.5"
-                          style={{ color: PALETTE.ink }}
+                          className="w-full text-center text-xs font-bold rounded border py-1 outline-none"
+                          style={{
+                            backgroundColor: PALETTE.surface,
+                            borderColor: PALETTE.border,
+                            color: PALETTE.ink,
+                          }}
                         />
                       </label>
                     );

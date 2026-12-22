@@ -313,28 +313,36 @@ export default function KaosLabStockTab({
     [syncOpts, operatorName]
   );
 
-  // Load awal otomatis dari Supabase saat komponen mount
+  // Load awal otomatis dari Supabase hanya jika stok lokal & prop masih kosong
   useEffect(() => {
+    if (
+      (Array.isArray(stocks) && stocks.length > 0) ||
+      latestStocksRef.current.length > 0
+    ) {
+      return;
+    }
+
     let active = true;
     void (async () => {
       try {
         const { stocks: remoteStocks } =
           await pullStockDataFromSupabase(syncOpts);
-        if (!active) return;
+        if (
+          !active ||
+          latestStocksRef.current.length > 0 ||
+          (Array.isArray(stocks) && stocks.length > 0)
+        ) {
+          return;
+        }
         if (Array.isArray(remoteStocks) && remoteStocks.length > 0) {
           const normalized = mapRemoteStocksToEntries(remoteStocks);
           commitStocks(normalized);
           setStatusBanner(
             `Terhubung ke Supabase: ${normalized.length} data stok dimuat.`
           );
-        } else if (latestStocksRef.current.length > 0) {
-          onChangeStocks(latestStocksRef.current);
         }
       } catch {
-        if (!active) return;
-        if (latestStocksRef.current.length > 0) {
-          onChangeStocks(latestStocksRef.current);
-        }
+        // Biarkan kosong jika tidak ada data di Supabase
       }
     })();
     return () => {

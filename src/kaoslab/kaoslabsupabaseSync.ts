@@ -93,7 +93,11 @@ function resolveEndpoint(options: KaosLabSupabaseSyncOptions): {
     baseUrl: (options.supabaseUrl || DEFAULT_SUPABASE_URL)
       .trim()
       .replace(/\/+$/, ''),
-    anonKey: (options.supabaseAnonKey || readEnvAnonKey() || DEFAULT_SUPABASE_ANON_KEY).trim(),
+    anonKey: (
+      options.supabaseAnonKey ||
+      readEnvAnonKey() ||
+      DEFAULT_SUPABASE_ANON_KEY
+    ).trim(),
   };
 }
 
@@ -427,6 +431,16 @@ export async function pullDtfVendorDataFromSupabase(
 // 3. STOK & BELI
 // ==========================================
 
+function extractCleanProductNameFromSku(
+  rawSku: string,
+  fallbackId: string
+): string {
+  const trimmed = rawSku.trim();
+  if (!trimmed) return fallbackId;
+  const withoutVariantSuffix = trimmed.replace(/\s*\([^)]*\)\s*$/, '').trim();
+  return withoutVariantSuffix || trimmed;
+}
+
 export async function syncStockItemToSupabase(
   stock: StockItem,
   options: KaosLabSupabaseSyncOptions = {}
@@ -435,14 +449,34 @@ export async function syncStockItemToSupabase(
   if (!baseUrl) return false;
 
   const raw = stock as unknown as Record<string, unknown>;
-  const skuLabel = String(
-    raw.skuLabel ??
-      raw.sku_label ??
-      raw.productName ??
-      raw.name ??
-      raw.itemName ??
-      stock.id
-  );
+  const rawProductId = raw.productId ?? raw.product_id;
+  const cleanProductId =
+    typeof rawProductId === 'string' && rawProductId.trim().length > 0
+      ? rawProductId.trim()
+      : null;
+
+  const baseName = String(
+    raw.productName ?? raw.name ?? raw.itemName ?? ''
+  ).trim();
+  const colorStr = String(
+    raw.color ?? raw.colorName ?? raw.color_name ?? ''
+  ).trim();
+  const sizeStr = String(
+    raw.size ?? raw.sizeCode ?? raw.size_code ?? ''
+  ).trim();
+
+  const skuLabel =
+    typeof (raw.skuLabel ?? raw.sku_label) === 'string' &&
+    String(raw.skuLabel ?? raw.sku_label).trim().length > 0
+      ? String(raw.skuLabel ?? raw.sku_label).trim()
+      : baseName
+        ? `${baseName}${
+            colorStr || sizeStr
+              ? ` (${[colorStr, sizeStr].filter(Boolean).join(' ')})`
+              : ''
+          }`
+        : stock.id;
+
   const qtyOnHand = Number(
     raw.qtyOnHand ??
       raw.qty_on_hand ??
@@ -455,27 +489,28 @@ export async function syncStockItemToSupabase(
     raw.minStockAlert ?? raw.min_stock_alert ?? raw.minStock ?? 5
   );
   const unitCost = Number(
-    raw.unitCost ?? raw.unit_cost ?? raw.hpp ?? raw.cost ?? 0
+    raw.unitPrice ??
+      raw.unit_price ??
+      raw.unitCost ??
+      raw.unit_cost ??
+      raw.hpp ??
+      raw.cost ??
+      0
   );
 
   const payload = {
     id: stock.id,
-    product_id:
-      typeof (raw.productId ?? raw.product_id) === 'string'
-        ? (raw.productId ?? raw.product_id)
-        : null,
+    product_id: cleanProductId,
     sku_label: skuLabel,
-    size_code:
-      typeof (raw.sizeCode ?? raw.size_code ?? raw.size) === 'string'
-        ? (raw.sizeCode ?? raw.size_code ?? raw.size)
-        : null,
-    color_name:
-      typeof (raw.colorName ?? raw.color_name ?? raw.color) === 'string'
-        ? (raw.colorName ?? raw.color_name ?? raw.color)
-        : null,
-    qty_on_hand: Number.isNaN(qtyOnHand) ? 0 : qtyOnHand,
-    min_stock_alert: Number.isNaN(minStockAlert) ? 5 : Math.max(0, minStockAlert),
-    unit_cost: Number.isNaN(unitCost) ? 0 : Math.max(0, unitCost),
+    size_code: sizeStr || null,
+    color_name: colorStr || null,
+    qty_on_hand: Number.isNaN(qtyOnHand)
+      ? 0
+      : Math.max(0, Math.round(qtyOnHand)),
+    min_stock_alert: Number.isNaN(minStockAlert)
+      ? 5
+      : Math.max(0, Math.round(minStockAlert)),
+    unit_cost: Number.isNaN(unitCost) ? 0 : Math.max(0, Math.round(unitCost)),
     updated_by: options.operatorName ?? 'Admin KaosLab',
     updated_at: new Date().toISOString(),
   };
@@ -523,16 +558,26 @@ export async function syncStockPurchaseToSupabase(
   const { baseUrl, anonKey } = resolveEndpoint(options);
   if (!baseUrl) return false;
 
+  const cleanProductId =
+    typeof purchase.productId === 'string' &&
+    purchase.productId.trim().length > 0
+      ? purchase.productId.trim()
+      : null;
+  const cleanStockId =
+    typeof purchase.stockId === 'string' && purchase.stockId.trim().length > 0
+      ? purchase.stockId.trim()
+      : null;
+
   const payload = {
     id: purchase.id,
-    stock_id: purchase.stockId ?? null,
-    product_id: purchase.productId ?? null,
+    stock_id: cleanStockId,
+    product_id: cleanProductId,
     vendor_id: purchase.vendorId ?? null,
     item_name: purchase.itemName,
     size_code: purchase.sizeCode ?? null,
     color_name: purchase.colorName ?? null,
-    qty_bought: Math.max(1, Number(purchase.qtyBought || 1)),
-    unit_price: Math.max(0, Number(purchase.unitPrice || 0)),
+    qty_bought: Math.max(1, Math.round(Number(purchase.qtyBought || 1))),
+    unit_price: Math.max(0, Math.round(Number(purchase.unitPrice || 0))),
     purchased_at: purchase.purchasedAt ?? new Date().toISOString(),
     notes: purchase.notes ?? null,
     created_by: purchase.createdBy ?? options.operatorName ?? 'Admin KaosLab',
@@ -572,26 +617,34 @@ export async function pullStockDataFromSupabase(
     if (!res.ok) return { stocks: null };
 
     const rows = (await res.json()) as Array<Record<string, unknown>>;
-    const stocks = rows.map(
-      (row) =>
-        ({
-          id: String(row.id ?? ''),
-          productId:
-            typeof row.product_id === 'string' ? row.product_id : undefined,
-          productName: String(row.sku_label ?? row.id ?? ''),
-          skuLabel: String(row.sku_label ?? row.id ?? ''),
-          size: String(row.size_code ?? 'L'),
-          sizeCode:
-            typeof row.size_code === 'string' ? row.size_code : undefined,
-          color: String(row.color_name ?? 'Hitam'),
-          colorName:
-            typeof row.color_name === 'string' ? row.color_name : undefined,
-          quantity: Number(row.qty_on_hand ?? 0),
-          qtyOnHand: Number(row.qty_on_hand ?? 0),
-          minStockAlert: Number(row.min_stock_alert ?? 5),
-          unitCost: Number(row.unit_cost ?? 0),
-        }) as unknown as StockItem
-    );
+    const stocks = rows.map((row) => {
+      const id = String(row.id ?? '');
+      const rawSku = String(row.sku_label ?? id);
+      const cleanProductName = extractCleanProductNameFromSku(rawSku, id);
+      const qtyOnHand = Number(row.qty_on_hand ?? 0);
+      const unitCost = Number(row.unit_cost ?? 0);
+      const sizeStr = String(row.size_code ?? 'L');
+      const colorStr = String(row.color_name ?? 'Hitam');
+
+      return {
+        id,
+        productId:
+          typeof row.product_id === 'string' && row.product_id.trim()
+            ? row.product_id.trim()
+            : undefined,
+        productName: cleanProductName,
+        skuLabel: rawSku,
+        size: sizeStr,
+        sizeCode: sizeStr,
+        color: colorStr,
+        colorName: colorStr,
+        quantity: Number.isNaN(qtyOnHand) ? 0 : qtyOnHand,
+        qtyOnHand: Number.isNaN(qtyOnHand) ? 0 : qtyOnHand,
+        minStockAlert: Number(row.min_stock_alert ?? 5),
+        unitPrice: Number.isNaN(unitCost) ? 0 : unitCost,
+        unitCost: Number.isNaN(unitCost) ? 0 : unitCost,
+      } as unknown as StockItem;
+    });
 
     return { stocks };
   } catch {
