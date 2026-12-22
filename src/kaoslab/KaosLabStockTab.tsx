@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pencil, Plus, Send, Trash2, X } from 'lucide-react';
+import { Pencil, Plus, Search, Send, Trash2, X } from 'lucide-react';
 import {
   DEFAULT_COLORS,
   formatRupiah,
@@ -46,6 +46,8 @@ type StockEntry = StockItem & {
   unitPrice?: number;
 };
 
+type StockFilterTab = 'ALL' | 'READY' | 'EMPTY';
+
 const PND_ADMIN = {
   white: '#FFFFFF',
   canvas: '#F8FAFC',
@@ -55,11 +57,13 @@ const PND_ADMIN = {
   pink: '#EC4899',
   pinkDark: '#BE185D',
   pinkSoft: '#FDF2F8',
-  border: '#DCE3EE',
+  border: '#E2E8F0',
   warnBg: '#FEF2F2',
   warnText: '#B91C1C',
   okBg: '#DCFCE7',
   okText: '#15803D',
+  amberBg: '#FEF3C7',
+  amberText: '#B45309',
 };
 
 const SIZE_OPTIONS = [
@@ -137,6 +141,31 @@ function normalizeSizeCode(raw: string): SizeCode {
   return matched ?? 'L';
 }
 
+function formatShortDateTime(iso?: string): string {
+  const d = iso ? new Date(iso) : new Date();
+  if (Number.isNaN(d.getTime())) return '-';
+  const months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'Mei',
+    'Jun',
+    'Jul',
+    'Agu',
+    'Sep',
+    'Okt',
+    'Nov',
+    'Des',
+  ];
+  const day = d.getDate();
+  const mon = months[d.getMonth()] ?? '';
+  const year = d.getFullYear();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${day} ${mon} ${year} ${hh}:${mm}`;
+}
+
 function mapRemoteStocksToEntries(remoteStocks: StockItem[]): StockEntry[] {
   return remoteStocks.map((row) => {
     const r = row as unknown as Record<string, unknown>;
@@ -200,6 +229,10 @@ export default function KaosLabStockTab({
   const [stockDeltaInput, setStockDeltaInput] = useState<string>('');
   const [purchaseUnitPriceInput, setPurchaseUnitPriceInput] =
     useState<string>('');
+  const [showAddForm, setShowAddForm] = useState<boolean>(true);
+  const [filterTab, setFilterTab] = useState<StockFilterTab>('ALL');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [statusBanner, setStatusBanner] = useState<string>('');
   const [stockAlertNotice, setStockAlertNotice] = useState<string>('');
@@ -644,6 +677,7 @@ export default function KaosLabStockTab({
       const target = latestStocksRef.current.find((s) => s.id === stockId);
       const nextStocks = latestStocksRef.current.filter((s) => s.id !== stockId);
       commitStocks(nextStocks);
+      setSelectedIds((prev) => prev.filter((id) => id !== stockId));
       if (editingStockId === stockId) {
         setEditingStockId(null);
       }
@@ -665,9 +699,33 @@ export default function KaosLabStockTab({
     [commitStocks, editingStockId, resolvedSb.url, resolvedSb.anonKey]
   );
 
+  const handleDeleteSelected = useCallback(async () => {
+    if (selectedIds.length === 0) return;
+    const toDelete = new Set(selectedIds);
+    const nextStocks = latestStocksRef.current.filter(
+      (s) => !toDelete.has(s.id)
+    );
+    commitStocks(nextStocks);
+    setSelectedIds([]);
+    if (editingStockId && toDelete.has(editingStockId)) {
+      setEditingStockId(null);
+    }
+
+    if (resolvedSb.url && resolvedSb.anonKey) {
+      await Promise.allSettled(
+        Array.from(toDelete).map((id) =>
+          deleteStockFromSupabaseDirect(id, resolvedSb.url, resolvedSb.anonKey)
+        )
+      );
+    }
+
+    setStatusBanner(`${toDelete.size} item stok terpilih dihapus.`);
+  }, [selectedIds, commitStocks, editingStockId, resolvedSb.url, resolvedSb.anonKey]);
+
   const handleClearAllStocks = useCallback(async () => {
     const previousList = [...latestStocksRef.current];
     commitStocks([]);
+    setSelectedIds([]);
     setEditingStockId(null);
     setStockAlertNotice('');
 
@@ -686,6 +744,45 @@ export default function KaosLabStockTab({
     setStatusBanner('Semua data stok dikosongkan.');
   }, [commitStocks, resolvedSb.url, resolvedSb.anonKey]);
 
+  const filteredStocks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return localStocks.filter((st) => {
+      const qty = Number(st.quantity) || 0;
+      if (filterTab === 'READY' && qty <= 0) return false;
+      if (filterTab === 'EMPTY' && qty > 0) return false;
+      if (!q) return true;
+      const hay =
+        `${st.id} ${st.productName} ${st.color} ${st.size} ${qty}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [localStocks, filterTab, searchQuery]);
+
+  const allFilteredSelected = useMemo(
+    () =>
+      filteredStocks.length > 0 &&
+      filteredStocks.every((st) => selectedIds.includes(st.id)),
+    [filteredStocks, selectedIds]
+  );
+
+  const toggleSelectAll = useCallback(() => {
+    if (allFilteredSelected) {
+      const filteredSet = new Set(filteredStocks.map((s) => s.id));
+      setSelectedIds((prev) => prev.filter((id) => !filteredSet.has(id)));
+    } else {
+      setSelectedIds((prev) => {
+        const merged = new Set(prev);
+        filteredStocks.forEach((s) => merged.add(s.id));
+        return Array.from(merged);
+      });
+    }
+  }, [allFilteredSelected, filteredStocks]);
+
+  const toggleSelectRow = useCallback((id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }, []);
+
   const totalStockValue = useMemo(
     () =>
       localStocks.reduce(
@@ -696,37 +793,75 @@ export default function KaosLabStockTab({
     [localStocks]
   );
 
+  const readyCount = useMemo(
+    () => localStocks.filter((s) => (Number(s.quantity) || 0) > 0).length,
+    [localStocks]
+  );
+
+  const emptyCount = useMemo(
+    () => localStocks.filter((s) => (Number(s.quantity) || 0) <= 0).length,
+    [localStocks]
+  );
+
   return (
     <div
-      className="w-full rounded-[22px] p-4 sm:p-5 border flex flex-col gap-3"
+      className="w-full rounded-2xl p-4 sm:p-5 border flex flex-col gap-3.5"
       style={{
         backgroundColor: PND_ADMIN.white,
         borderColor: PND_ADMIN.border,
       }}
     >
+      {/* HEADER MIRIP REFERENSI TABEL INVENTORI */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="min-w-0 flex-1">
-          <h2
-            className="text-sm sm:text-base font-extrabold"
-            style={{ color: PND_ADMIN.navy }}
-          >
-            Stok &amp; Rekap Penjualan
-          </h2>
-          <p className="text-xs mt-0.5" style={{ color: PND_ADMIN.navyMuted }}>
-            Omzet: {formatRupiah(salesSummary.totalSales)} •{' '}
-            {salesSummary.activeCount} order aktif • Nilai Stok:{' '}
-            {formatRupiah(totalStockValue)}
-          </p>
+          <div className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
+            Inventori / Stok Kaos
+          </div>
+          <div className="flex items-center gap-2.5 flex-wrap mt-0.5">
+            <h2
+              className="text-base sm:text-lg font-extrabold"
+              style={{ color: PND_ADMIN.navy }}
+            >
+              Stok Kaos
+            </h2>
+            <span
+              className="text-xs px-2.5 py-0.5 rounded-full font-bold"
+              style={{
+                backgroundColor: PND_ADMIN.navySoft,
+                color: PND_ADMIN.navyMuted,
+              }}
+            >
+              Omzet: {formatRupiah(salesSummary.totalSales)} •{' '}
+              {salesSummary.activeCount} order • Nilai Stok:{' '}
+              {formatRupiah(totalStockValue)}
+            </span>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {selectedIds.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void handleDeleteSelected()}
+              className="px-3 py-2 rounded-lg text-xs font-extrabold border flex items-center gap-1 cursor-pointer"
+              style={{
+                backgroundColor: PND_ADMIN.warnBg,
+                borderColor: PND_ADMIN.warnText,
+                color: PND_ADMIN.warnText,
+              }}
+            >
+              <Trash2 size={13} />
+              Hapus Terpilih ({selectedIds.length})
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => void handleClearAllStocks()}
-            className="px-3 py-2 rounded-xl text-xs font-extrabold border cursor-pointer"
+            className="px-3 py-2 rounded-lg text-xs font-extrabold border cursor-pointer"
             style={{
-              backgroundColor: PND_ADMIN.warnBg,
-              borderColor: PND_ADMIN.warnText,
+              backgroundColor: PND_ADMIN.white,
+              borderColor: PND_ADMIN.border,
               color: PND_ADMIN.warnText,
             }}
           >
@@ -737,19 +872,29 @@ export default function KaosLabStockTab({
             type="button"
             disabled={isSyncing}
             onClick={() => void handlePullFromSupabase()}
-            className="px-3.5 py-2 rounded-xl text-xs font-extrabold border cursor-pointer disabled:opacity-60"
+            className="px-3 py-2 rounded-lg text-xs font-extrabold border cursor-pointer disabled:opacity-60"
             style={{
-              backgroundColor: PND_ADMIN.navySoft,
-              borderColor: PND_ADMIN.navy,
+              backgroundColor: PND_ADMIN.white,
+              borderColor: PND_ADMIN.border,
               color: PND_ADMIN.navy,
             }}
           >
             {isSyncing ? 'Sync...' : 'Tarik DB'}
           </button>
+
+          <button
+            type="button"
+            onClick={() => setShowAddForm((prev) => !prev)}
+            className="px-3.5 py-2 rounded-lg text-xs font-extrabold text-white flex items-center gap-1.5 cursor-pointer"
+            style={{ backgroundColor: PND_ADMIN.pink }}
+          >
+            <Plus size={14} />
+            {showAddForm ? 'Tutup Form Stok' : 'Tambah Stok Kaos'}
+          </button>
         </div>
       </div>
 
-      {/* PEMBERITAHUAN STOK KOSONG SAAT MASUK FORM ORDER */}
+      {/* PEMBERITAHUAN STOK KOSONG */}
       {stockAlertNotice && (
         <div
           role="alert"
@@ -765,198 +910,196 @@ export default function KaosLabStockTab({
       )}
 
       {/* FORM PENAMBAHAN STOK */}
-      <div
-        className="rounded-2xl p-3.5 border flex flex-col gap-3"
-        style={{
-          backgroundColor: PND_ADMIN.canvas,
-          borderColor: PND_ADMIN.border,
-        }}
-      >
-        <div className="flex flex-col gap-1">
-          <span className="text-xs font-bold" style={{ color: PND_ADMIN.navy }}>
-            1. Pilih Nama Kaos
-          </span>
-          <span className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
-            Klik nama kaos lalu isi warna, size, jumlah, dan harga.
-          </span>
-        </div>
+      {showAddForm && (
+        <div
+          className="rounded-xl p-3.5 border flex flex-col gap-3"
+          style={{
+            backgroundColor: PND_ADMIN.canvas,
+            borderColor: PND_ADMIN.border,
+          }}
+        >
+          <div className="flex flex-col gap-1">
+            <span
+              className="text-xs font-bold"
+              style={{ color: PND_ADMIN.navy }}
+            >
+              1. Pilih Nama Kaos
+            </span>
+            <span
+              className="text-[11px]"
+              style={{ color: PND_ADMIN.navyMuted }}
+            >
+              Klik nama kaos lalu isi warna, size, jumlah, dan harga.
+            </span>
+          </div>
 
-        <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-          {products.map((p) => {
-            const active = p.id === (stockProduct?.id ?? stockProdId);
-            return (
-              <button
-                key={p.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setStockProdId(p.id)}
-                className="px-3.5 py-2 rounded-full text-xs font-extrabold border shrink-0 cursor-pointer transition"
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+            {products.map((p) => {
+              const active = p.id === (stockProduct?.id ?? stockProdId);
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setStockProdId(p.id)}
+                  className="px-3.5 py-1.5 rounded-full text-xs font-extrabold border shrink-0 cursor-pointer transition"
+                  style={{
+                    backgroundColor: active
+                      ? PND_ADMIN.navy
+                      : PND_ADMIN.white,
+                    borderColor: active ? PND_ADMIN.navy : PND_ADMIN.border,
+                    color: active ? PND_ADMIN.white : PND_ADMIN.navy,
+                  }}
+                >
+                  {p.name}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="kaoslab-stock-color"
+                className="text-xs font-bold"
+                style={{ color: PND_ADMIN.navy }}
+              >
+                2. Warna
+              </label>
+              <input
+                id="kaoslab-stock-color"
+                type="text"
+                value={stockColor}
+                onChange={(e) => setStockColor(e.target.value)}
+                placeholder="Contoh: Hitam, Putih, Navy"
+                className="w-full rounded-lg px-3 py-2 text-xs sm:text-sm border outline-none"
                 style={{
-                  backgroundColor: active ? PND_ADMIN.navy : PND_ADMIN.navySoft,
-                  borderColor: active ? PND_ADMIN.navy : PND_ADMIN.border,
-                  color: active ? PND_ADMIN.white : PND_ADMIN.navy,
+                  backgroundColor: PND_ADMIN.white,
+                  borderColor: PND_ADMIN.border,
+                  color: PND_ADMIN.navy,
+                }}
+              />
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="kaoslab-stock-size"
+                className="text-xs font-bold"
+                style={{ color: PND_ADMIN.navy }}
+              >
+                3. Size
+              </label>
+              <select
+                id="kaoslab-stock-size"
+                value={stockSize}
+                onChange={(e) => setStockSize(e.target.value)}
+                className="w-full rounded-lg px-3 py-2 text-xs sm:text-sm border outline-none"
+                style={{
+                  backgroundColor: PND_ADMIN.white,
+                  borderColor: PND_ADMIN.border,
+                  color: PND_ADMIN.navy,
                 }}
               >
-                {p.name}
-              </button>
-            );
-          })}
-        </div>
+                <option value="">-- Pilih size --</option>
+                {SIZE_OPTIONS.map((sz) => (
+                  <option key={sz} value={sz}>
+                    Size {sz}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor="kaoslab-stock-color"
-              className="text-xs font-bold"
-              style={{ color: PND_ADMIN.navy }}
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="kaoslab-stock-delta"
+                className="text-xs font-bold"
+                style={{ color: PND_ADMIN.navy }}
+              >
+                4. Jumlah (+/- Qty)
+              </label>
+              <input
+                id="kaoslab-stock-delta"
+                type="text"
+                inputMode="numeric"
+                value={stockDeltaInput}
+                onChange={(e) => setStockDeltaInput(e.target.value)}
+                placeholder="Contoh: 12 atau -2"
+                className="w-full rounded-lg px-3 py-2 text-xs sm:text-sm border outline-none"
+                style={{
+                  backgroundColor: PND_ADMIN.white,
+                  borderColor: PND_ADMIN.border,
+                  color: PND_ADMIN.navy,
+                }}
+              />
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="kaoslab-stock-unit-price"
+                className="text-xs font-bold"
+                style={{ color: PND_ADMIN.navy }}
+              >
+                5. Harga Satuan (Rp)
+              </label>
+              <input
+                id="kaoslab-stock-unit-price"
+                type="text"
+                inputMode="numeric"
+                value={purchaseUnitPriceInput}
+                onChange={(e) => setPurchaseUnitPriceInput(e.target.value)}
+                placeholder="Contoh: 35000"
+                className="w-full rounded-lg px-3 py-2 text-xs sm:text-sm border outline-none"
+                style={{
+                  backgroundColor: PND_ADMIN.white,
+                  borderColor: PND_ADMIN.border,
+                  color: PND_ADMIN.navy,
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2">
+            <button
+              type="button"
+              onClick={() => void handleAdjustStock()}
+              className="flex-1 py-2.5 px-4 rounded-lg text-xs sm:text-sm font-extrabold text-white flex items-center justify-center gap-1.5 cursor-pointer"
+              style={{ backgroundColor: PND_ADMIN.pink }}
             >
-              2. Warna
-            </label>
-            <input
-              id="kaoslab-stock-color"
-              type="text"
-              value={stockColor}
-              onChange={(e) => setStockColor(e.target.value)}
-              placeholder="Contoh: Hitam, Putih, Navy"
-              className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+              <Plus size={15} />
+              Tambah / Update Stok ke Tabel
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                handleSendToOrderScreen({
+                  productId: stockProduct?.id ?? stockProdId,
+                  productName: stockProduct?.name ?? 'Produk',
+                  color: selectedColor,
+                  size: selectedSize,
+                  qty: Math.max(1, Math.abs(parseNum(stockDeltaInput, 1))),
+                  stockId: matchedSelectedStock?.id,
+                  unitPrice: Math.max(
+                    0,
+                    parseNum(
+                      purchaseUnitPriceInput,
+                      matchedSelectedStock?.unitPrice ?? 0
+                    )
+                  ),
+                })
+              }
+              className="py-2.5 px-4 rounded-lg text-xs sm:text-sm font-extrabold border flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
               style={{
                 backgroundColor: PND_ADMIN.white,
                 borderColor: PND_ADMIN.border,
                 color: PND_ADMIN.navy,
               }}
-            />
-            <span className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
-              Nama warna kaos.
-            </span>
-          </div>
-
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor="kaoslab-stock-size"
-              className="text-xs font-bold"
-              style={{ color: PND_ADMIN.navy }}
             >
-              3. Size
-            </label>
-            <select
-              id="kaoslab-stock-size"
-              value={stockSize}
-              onChange={(e) => setStockSize(e.target.value)}
-              className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-              style={{
-                backgroundColor: PND_ADMIN.white,
-                borderColor: PND_ADMIN.border,
-                color: PND_ADMIN.navy,
-              }}
-            >
-              <option value="">-- Pilih size --</option>
-              {SIZE_OPTIONS.map((sz) => (
-                <option key={sz} value={sz}>
-                  Size {sz}
-                </option>
-              ))}
-            </select>
-            <span className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
-              Ukuran S sampai 6XL.
-            </span>
-          </div>
-
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor="kaoslab-stock-delta"
-              className="text-xs font-bold"
-              style={{ color: PND_ADMIN.navy }}
-            >
-              4. Jumlah (+/- Qty)
-            </label>
-            <input
-              id="kaoslab-stock-delta"
-              type="text"
-              inputMode="numeric"
-              value={stockDeltaInput}
-              onChange={(e) => setStockDeltaInput(e.target.value)}
-              placeholder="Contoh: 12 atau -2"
-              className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-              style={{
-                backgroundColor: PND_ADMIN.white,
-                borderColor: PND_ADMIN.border,
-                color: PND_ADMIN.navy,
-              }}
-            />
-            <span className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
-              Jumlah pcs yang ditambah/dikurangi.
-            </span>
+              <Send size={14} />
+              Kirim ke OrderScreen
+            </button>
           </div>
         </div>
-
-        <div className="flex flex-col gap-1">
-          <label
-            htmlFor="kaoslab-stock-unit-price"
-            className="text-xs font-bold"
-            style={{ color: PND_ADMIN.navy }}
-          >
-            5. Harga Satuan (Rp)
-          </label>
-          <input
-            id="kaoslab-stock-unit-price"
-            type="text"
-            inputMode="numeric"
-            value={purchaseUnitPriceInput}
-            onChange={(e) => setPurchaseUnitPriceInput(e.target.value)}
-            placeholder="Contoh: 35000"
-            className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-            style={{
-              backgroundColor: PND_ADMIN.white,
-              borderColor: PND_ADMIN.border,
-              color: PND_ADMIN.navy,
-            }}
-          />
-          <span className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
-            Harga satuan kaos yang akan tampil di tabel stok di bawah.
-          </span>
-        </div>
-
-        <div className="flex flex-col sm:flex-row gap-2 mt-1">
-          <button
-            type="button"
-            onClick={() => void handleAdjustStock()}
-            className="flex-1 py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold text-white flex items-center justify-center gap-1.5 cursor-pointer"
-            style={{ backgroundColor: PND_ADMIN.pink }}
-          >
-            <Plus size={15} />
-            Tambah / Update Stok ke Tabel
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              handleSendToOrderScreen({
-                productId: stockProduct?.id ?? stockProdId,
-                productName: stockProduct?.name ?? 'Produk',
-                color: selectedColor,
-                size: selectedSize,
-                qty: Math.max(1, Math.abs(parseNum(stockDeltaInput, 1))),
-                stockId: matchedSelectedStock?.id,
-                unitPrice: Math.max(
-                  0,
-                  parseNum(
-                    purchaseUnitPriceInput,
-                    matchedSelectedStock?.unitPrice ?? 0
-                  )
-                ),
-              })
-            }
-            className="py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold border flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
-            style={{
-              backgroundColor: PND_ADMIN.navySoft,
-              borderColor: PND_ADMIN.navy,
-              color: PND_ADMIN.navy,
-            }}
-          >
-            <Send size={14} />
-            Kirim ke OrderScreen
-          </button>
-        </div>
-      </div>
+      )}
 
       {/* REKOMENDASI BELANJA STOK */}
       {stockRecommendations.length > 0 && (
@@ -970,7 +1113,7 @@ export default function KaosLabStockTab({
           {stockRecommendations.map((rec) => (
             <div
               key={`${rec.productId}-${rec.color}-${rec.size}`}
-              className="rounded-2xl p-3 border flex items-center justify-between gap-2.5"
+              className="rounded-xl p-3 border flex items-center justify-between gap-2.5"
               style={{
                 backgroundColor: PND_ADMIN.pinkSoft,
                 borderColor: PND_ADMIN.border,
@@ -1000,7 +1143,7 @@ export default function KaosLabStockTab({
                     qty: Math.max(1, rec.shortageQty),
                   })
                 }
-                className="px-3 py-2 rounded-xl text-xs font-extrabold text-white flex items-center gap-1 shrink-0 cursor-pointer"
+                className="px-3 py-1.5 rounded-lg text-xs font-extrabold text-white flex items-center gap-1 shrink-0 cursor-pointer"
                 style={{ backgroundColor: PND_ADMIN.navy }}
               >
                 <Send size={13} />
@@ -1011,122 +1154,227 @@ export default function KaosLabStockTab({
         </div>
       )}
 
-      {/* TABEL LIST STOK KAOS + CRUD */}
-      <span className="text-xs font-bold" style={{ color: PND_ADMIN.navy }}>
-        Tabel List Stok Kaos ({localStocks.length} item)
-      </span>
-      {localStocks.length === 0 ? (
-        <p className="text-xs" style={{ color: PND_ADMIN.navyMuted }}>
-          Stok kosong. Tambahkan stok kaos di form di atas agar masuk ke tabel.
-        </p>
-      ) : (
+      {/* TAB FILTER STATUS + SEARCH BAR */}
+      <div className="flex flex-col gap-2.5">
         <div
-          className="w-full overflow-x-auto rounded-2xl border"
+          className="flex items-center gap-4 border-b text-xs font-bold"
           style={{ borderColor: PND_ADMIN.border }}
         >
-          <table className="w-full text-left border-collapse min-w-[740px]">
-            <thead>
-              <tr
-                className="text-[11px] font-extrabold border-b"
+          {(
+            [
+              { id: 'ALL', label: `Semua (${localStocks.length})` },
+              { id: 'READY', label: `Tersedia (${readyCount})` },
+              { id: 'EMPTY', label: `Kosong (${emptyCount})` },
+            ] as const
+          ).map((tab) => {
+            const active = filterTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilterTab(tab.id)}
+                className="pb-2 border-b-2 cursor-pointer transition"
                 style={{
-                  backgroundColor: PND_ADMIN.navySoft,
-                  borderColor: PND_ADMIN.border,
-                  color: PND_ADMIN.navy,
+                  borderColor: active ? PND_ADMIN.navy : 'transparent',
+                  color: active ? PND_ADMIN.navy : PND_ADMIN.navyMuted,
                 }}
               >
-                <th className="py-2.5 px-3 w-12">No</th>
-                <th className="py-2.5 px-3">Nama Kaos</th>
-                <th className="py-2.5 px-3">Warna</th>
-                <th className="py-2.5 px-3">Size</th>
-                <th className="py-2.5 px-3">Qty &amp; Status</th>
-                <th className="py-2.5 px-3">Harga Satuan</th>
-                <th className="py-2.5 px-3">Total Nilai</th>
-                <th className="py-2.5 px-3 text-right">Aksi</th>
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div
+            className="flex items-center gap-2 rounded-lg px-3 py-1.5 border w-full sm:w-72"
+            style={{
+              backgroundColor: PND_ADMIN.white,
+              borderColor: PND_ADMIN.border,
+            }}
+          >
+            <Search size={14} style={{ color: PND_ADMIN.navyMuted }} />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Cari nama kaos, warna, size..."
+              className="w-full text-xs outline-none bg-transparent"
+              style={{ color: PND_ADMIN.navy }}
+            />
+          </div>
+
+          <span className="text-xs" style={{ color: PND_ADMIN.navyMuted }}>
+            Menampilkan {filteredStocks.length} dari {localStocks.length} item
+            stok
+          </span>
+        </div>
+      </div>
+
+      {/* TABEL STOK KAOS */}
+      {filteredStocks.length === 0 ? (
+        <div
+          className="rounded-xl p-6 text-center text-xs border"
+          style={{
+            backgroundColor: PND_ADMIN.canvas,
+            borderColor: PND_ADMIN.border,
+            color: PND_ADMIN.navyMuted,
+          }}
+        >
+          {localStocks.length === 0
+            ? 'Belum ada data stok kaos. Tambahkan stok di form di atas agar masuk ke tabel.'
+            : 'Tidak ada item stok yang cocok dengan filter atau pencarian.'}
+        </div>
+      ) : (
+        <div
+          className="w-full overflow-x-auto rounded-xl border"
+          style={{ borderColor: PND_ADMIN.border }}
+        >
+          <table className="w-full text-left border-collapse min-w-[820px]">
+            <thead>
+              <tr
+                className="text-xs font-bold border-b"
+                style={{
+                  backgroundColor: PND_ADMIN.white,
+                  borderColor: PND_ADMIN.border,
+                  color: PND_ADMIN.navyMuted,
+                }}
+              >
+                <th className="py-3 px-3 w-10">
+                  <input
+                    type="checkbox"
+                    aria-label="Pilih semua stok"
+                    checked={allFilteredSelected}
+                    onChange={toggleSelectAll}
+                    className="rounded cursor-pointer"
+                  />
+                </th>
+                <th className="py-3 px-3">Status</th>
+                <th className="py-3 px-3">Tanggal Update</th>
+                <th className="py-3 px-3">Kode</th>
+                <th className="py-3 px-3">Nama Kaos</th>
+                <th className="py-3 px-3">Warna &amp; Size</th>
+                <th className="py-3 px-3">Stok (Qty)</th>
+                <th className="py-3 px-3 text-right">Harga Satuan</th>
+                <th className="py-3 px-3 text-right">Total Nilai</th>
+                <th className="py-3 px-3 text-right">Aksi</th>
               </tr>
             </thead>
-            <tbody className="divide-y text-xs" style={{ borderColor: PND_ADMIN.border }}>
-              {localStocks.map((st, index) => {
+            <tbody
+              className="divide-y text-xs"
+              style={{ borderColor: PND_ADMIN.border }}
+            >
+              {filteredStocks.map((st) => {
                 const qtyNum = Number(st.quantity) || 0;
                 const isEmpty = qtyNum <= 0;
                 const isEditing = editingStockId === st.id;
                 const itemPrice = Number(st.unitPrice) || 0;
+                const isChecked = selectedIds.includes(st.id);
 
                 return (
                   <tr
                     key={st.id}
                     style={{
-                      backgroundColor: isEmpty
-                        ? PND_ADMIN.warnBg
-                        : index % 2 === 0
-                        ? PND_ADMIN.white
-                        : PND_ADMIN.canvas,
+                      backgroundColor: isChecked
+                        ? PND_ADMIN.navySoft
+                        : PND_ADMIN.white,
                     }}
                   >
-                    <td
-                      className="py-2.5 px-3 font-bold"
-                      style={{ color: PND_ADMIN.navyMuted }}
-                    >
-                      {index + 1}
+                    <td className="py-3 px-3">
+                      <input
+                        type="checkbox"
+                        aria-label={`Pilih ${st.productName}`}
+                        checked={isChecked}
+                        onChange={() => toggleSelectRow(st.id)}
+                        className="rounded cursor-pointer"
+                      />
+                    </td>
+
+                    <td className="py-3 px-3 whitespace-nowrap">
+                      <span
+                        className="inline-block text-[11px] font-bold px-2.5 py-1 rounded"
+                        style={{
+                          backgroundColor: isEmpty
+                            ? PND_ADMIN.warnBg
+                            : PND_ADMIN.okBg,
+                          color: isEmpty
+                            ? PND_ADMIN.warnText
+                            : PND_ADMIN.okText,
+                        }}
+                      >
+                        {isEmpty ? 'Stok Kosong' : 'Tersedia'}
+                      </span>
                     </td>
 
                     <td
-                      className="py-2.5 px-3 font-extrabold"
+                      className="py-3 px-3 whitespace-nowrap"
+                      style={{ color: PND_ADMIN.navyMuted }}
+                    >
+                      {formatShortDateTime(st.updatedAt)}
+                    </td>
+
+                    <td
+                      className="py-3 px-3 whitespace-nowrap font-medium"
+                      style={{ color: PND_ADMIN.navyMuted }}
+                    >
+                      {st.id}
+                    </td>
+
+                    <td
+                      className="py-3 px-3 font-bold"
                       style={{ color: PND_ADMIN.navy }}
                     >
                       {st.productName}
                     </td>
 
                     <td
-                      className="py-2.5 px-3"
+                      className="py-3 px-3 whitespace-nowrap"
                       style={{ color: PND_ADMIN.navy }}
                     >
                       {isEditing ? (
-                        <input
-                          type="text"
-                          value={editColor}
-                          onChange={(e) => setEditColor(e.target.value)}
-                          placeholder="Warna"
-                          className="w-28 rounded-lg px-2.5 py-1.5 text-xs border outline-none"
-                          style={{
-                            backgroundColor: PND_ADMIN.white,
-                            borderColor: PND_ADMIN.border,
-                            color: PND_ADMIN.navy,
-                          }}
-                        />
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={editColor}
+                            onChange={(e) => setEditColor(e.target.value)}
+                            placeholder="Warna"
+                            className="w-24 rounded border px-2 py-1 text-xs outline-none"
+                            style={{
+                              backgroundColor: PND_ADMIN.white,
+                              borderColor: PND_ADMIN.border,
+                              color: PND_ADMIN.navy,
+                            }}
+                          />
+                          <select
+                            value={editSize}
+                            onChange={(e) =>
+                              setEditSize(normalizeSizeCode(e.target.value))
+                            }
+                            className="rounded border px-1.5 py-1 text-xs outline-none"
+                            style={{
+                              backgroundColor: PND_ADMIN.white,
+                              borderColor: PND_ADMIN.border,
+                              color: PND_ADMIN.navy,
+                            }}
+                          >
+                            {SIZE_OPTIONS.map((sz) => (
+                              <option key={sz} value={sz}>
+                                {sz}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                       ) : (
-                        st.color
+                        <span>
+                          {st.color} • <strong>{st.size}</strong>
+                        </span>
                       )}
                     </td>
 
                     <td
-                      className="py-2.5 px-3 font-bold"
+                      className="py-3 px-3 whitespace-nowrap font-bold"
                       style={{ color: PND_ADMIN.navy }}
                     >
-                      {isEditing ? (
-                        <select
-                          value={editSize}
-                          onChange={(e) =>
-                            setEditSize(normalizeSizeCode(e.target.value))
-                          }
-                          className="rounded-lg px-2 py-1.5 text-xs border outline-none"
-                          style={{
-                            backgroundColor: PND_ADMIN.white,
-                            borderColor: PND_ADMIN.border,
-                            color: PND_ADMIN.navy,
-                          }}
-                        >
-                          {SIZE_OPTIONS.map((sz) => (
-                            <option key={sz} value={sz}>
-                              {sz}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        st.size
-                      )}
-                    </td>
-
-                    <td className="py-2.5 px-3">
                       {isEditing ? (
                         <input
                           type="text"
@@ -1134,7 +1382,7 @@ export default function KaosLabStockTab({
                           value={editQtyInput}
                           onChange={(e) => setEditQtyInput(e.target.value)}
                           placeholder="Qty"
-                          className="w-20 rounded-lg px-2.5 py-1.5 text-xs border outline-none"
+                          className="w-16 rounded border px-2 py-1 text-xs outline-none"
                           style={{
                             backgroundColor: PND_ADMIN.white,
                             borderColor: PND_ADMIN.border,
@@ -1142,32 +1390,12 @@ export default function KaosLabStockTab({
                           }}
                         />
                       ) : (
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span
-                            className="font-extrabold"
-                            style={{ color: PND_ADMIN.navy }}
-                          >
-                            {qtyNum} pcs
-                          </span>
-                          <span
-                            className="text-[10px] font-extrabold px-2 py-0.5 rounded-full"
-                            style={{
-                              backgroundColor: isEmpty
-                                ? PND_ADMIN.warnBg
-                                : PND_ADMIN.okBg,
-                              color: isEmpty
-                                ? PND_ADMIN.warnText
-                                : PND_ADMIN.okText,
-                            }}
-                          >
-                            {isEmpty ? 'KOSONG' : 'READY'}
-                          </span>
-                        </div>
+                        `${qtyNum} pcs`
                       )}
                     </td>
 
                     <td
-                      className="py-2.5 px-3 font-bold"
+                      className="py-3 px-3 whitespace-nowrap text-right font-medium"
                       style={{ color: PND_ADMIN.navy }}
                     >
                       {isEditing ? (
@@ -1177,7 +1405,7 @@ export default function KaosLabStockTab({
                           value={editPriceInput}
                           onChange={(e) => setEditPriceInput(e.target.value)}
                           placeholder="Harga"
-                          className="w-28 rounded-lg px-2.5 py-1.5 text-xs border outline-none"
+                          className="w-24 rounded border px-2 py-1 text-xs text-right outline-none"
                           style={{
                             backgroundColor: PND_ADMIN.white,
                             borderColor: PND_ADMIN.border,
@@ -1190,27 +1418,27 @@ export default function KaosLabStockTab({
                     </td>
 
                     <td
-                      className="py-2.5 px-3 font-extrabold"
+                      className="py-3 px-3 whitespace-nowrap text-right font-bold"
                       style={{ color: PND_ADMIN.navy }}
                     >
                       {formatRupiah(itemPrice * qtyNum)}
                     </td>
 
-                    <td className="py-2.5 px-3 text-right">
+                    <td className="py-3 px-3 whitespace-nowrap text-right">
                       {isEditing ? (
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => void handleSaveEditStock(st.id)}
-                            className="px-2.5 py-1.5 rounded-lg text-xs font-extrabold text-white cursor-pointer"
+                            className="px-2.5 py-1 rounded text-xs font-extrabold text-white cursor-pointer"
                             style={{ backgroundColor: PND_ADMIN.pink }}
                           >
-                            Simpan Edit
+                            Simpan
                           </button>
                           <button
                             type="button"
                             onClick={handleCancelEditStock}
-                            className="px-2 py-1.5 rounded-lg text-xs font-bold border inline-flex items-center gap-1 cursor-pointer"
+                            className="px-2 py-1 rounded text-xs font-bold border inline-flex items-center gap-1 cursor-pointer"
                             style={{
                               backgroundColor: PND_ADMIN.white,
                               borderColor: PND_ADMIN.border,
@@ -1226,28 +1454,28 @@ export default function KaosLabStockTab({
                           <button
                             type="button"
                             onClick={() => handleStartEditStock(st)}
-                            className="px-2.5 py-1.5 rounded-lg text-xs font-bold border inline-flex items-center gap-1 cursor-pointer"
+                            className="px-2 py-1 rounded text-xs font-bold border inline-flex items-center gap-1 cursor-pointer"
                             style={{
                               backgroundColor: PND_ADMIN.white,
                               borderColor: PND_ADMIN.border,
                               color: PND_ADMIN.navy,
                             }}
                           >
-                            <Pencil size={12} />
+                            <Pencil size={11} />
                             Edit
                           </button>
 
                           <button
                             type="button"
                             onClick={() => void handleDeleteStock(st.id)}
-                            className="px-2.5 py-1.5 rounded-lg text-xs font-bold border inline-flex items-center gap-1 cursor-pointer"
+                            className="px-2 py-1 rounded text-xs font-bold border inline-flex items-center gap-1 cursor-pointer"
                             style={{
-                              backgroundColor: PND_ADMIN.warnBg,
-                              borderColor: PND_ADMIN.warnText,
+                              backgroundColor: PND_ADMIN.white,
+                              borderColor: PND_ADMIN.border,
                               color: PND_ADMIN.warnText,
                             }}
                           >
-                            <Trash2 size={12} />
+                            <Trash2 size={11} />
                             Hapus
                           </button>
 
@@ -1264,12 +1492,14 @@ export default function KaosLabStockTab({
                                 unitPrice: itemPrice,
                               })
                             }
-                            className="px-2.5 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer"
+                            className="px-2.5 py-1 rounded text-xs font-bold cursor-pointer"
                             style={{
                               backgroundColor: isEmpty
-                                ? PND_ADMIN.warnText
+                                ? PND_ADMIN.warnBg
                                 : PND_ADMIN.navySoft,
-                              color: isEmpty ? PND_ADMIN.white : PND_ADMIN.navy,
+                              color: isEmpty
+                                ? PND_ADMIN.warnText
+                                : PND_ADMIN.navy,
                             }}
                           >
                             Pakai di Order
