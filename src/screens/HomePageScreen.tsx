@@ -1815,8 +1815,8 @@ export default function HomePageScreen({
                     <div className="text-xs font-bold text-slate-800 truncate">
                       {mockup.name}
                     </div>
-                    <div className="text-[11px] text-slate-500 truncate">
-                      {mockup.uri}
+                    <div className="text-[11px] text-emerald-700 font-semibold">
+                      Mockup siap dilampirkan
                     </div>
                   </div>
                   <button
@@ -1825,8 +1825,7 @@ export default function HomePageScreen({
                       setMockup(null);
                       setManualMockupUri('');
                     }}
-                    className="text-xs font-bold shrink-0 cursor-pointer"
-                    style={{ color: PALETTE.rose }}
+                    className="text-[11px] font-bold text-rose-600 cursor-pointer shrink-0 hover:underline"
                   >
                     Hapus
                   </button>
@@ -1842,137 +1841,196 @@ export default function HomePageScreen({
               }}
             >
               <div className="text-xs sm:text-sm font-extrabold text-slate-900">
-                3. Jadwal &amp; Simpan Pesanan
+                3. Pembayaran &amp; Target Selesai
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div className="flex flex-col gap-1">
+                <span className="text-[11px] font-bold text-slate-600">
+                  Metode Bayar
+                </span>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['TRANSFER', 'CASH', 'QRIS'] as const).map((m) => {
+                    const active = paymentMethod === m;
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setPaymentMethod(m as PaymentMethod)}
+                        className="min-w-0 py-2 rounded-xl text-xs font-extrabold border cursor-pointer transition"
+                        style={{
+                          backgroundColor: active
+                            ? PALETTE.navySoft
+                            : PALETTE.white,
+                          borderColor: active
+                            ? PALETTE.navy
+                            : PALETTE.border,
+                          color: active ? PALETTE.navy : PALETTE.muted,
+                        }}
+                      >
+                        {m}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="flex flex-col gap-1 min-w-0">
                   <label className="text-[11px] font-bold text-slate-600">
-                    Target Deadline
+                    Deadline (Target Selesai)
                   </label>
                   <button
                     type="button"
                     onClick={() => setCalendarVisible(true)}
-                    className="w-full rounded-xl border px-3 py-2 text-xs font-bold text-left cursor-pointer bg-slate-50 hover:bg-slate-100"
+                    className="w-full min-w-0 rounded-xl border px-3 py-2 text-xs font-bold text-left cursor-pointer transition hover:bg-slate-50"
                     style={{
                       borderColor: PALETTE.border,
+                      backgroundColor: PALETTE.surface,
                       color: PALETTE.ink,
                     }}
                   >
-                    {deadlineDate}
+                    {deadlineDate || getDefaultDeadlineIso()}
                   </button>
                 </div>
 
                 <div className="flex flex-col gap-1 min-w-0">
                   <label className="text-[11px] font-bold text-slate-600">
-                    Metode Pembayaran
+                    Catatan Tambahan
                   </label>
-                  <select
-                    value={paymentMethod}
-                    onChange={(e) =>
-                      setPaymentMethod(e.target.value as PaymentMethod)
-                    }
-                    className="w-full rounded-xl border px-3 py-2 text-xs font-bold bg-white outline-none focus:border-pink-500"
+                  <input
+                    type="text"
+                    value={paymentNotes}
+                    onChange={(e) => setPaymentNotes(e.target.value)}
+                    placeholder="Catatan jadwal / pengiriman..."
+                    className="w-full min-w-0 rounded-xl border px-3 py-2 text-xs outline-none transition focus:border-pink-500 focus:ring-2 focus:ring-pink-500/15"
                     style={{ borderColor: PALETTE.border }}
-                  >
-                    <option value="TRANSFER">TRANSFER</option>
-                    <option value="CASH">CASH</option>
-                    <option value="QRIS">QRIS</option>
-                  </select>
+                  />
                 </div>
               </div>
+            </div>
+          </div>
 
-              <div className="flex flex-col gap-1 min-w-0">
-                <label className="text-[11px] font-bold text-slate-600">
-                  Catatan Pembayaran / Jadwal
-                </label>
-                <input
-                  type="text"
-                  value={paymentNotes}
-                  onChange={(e) => setPaymentNotes(e.target.value)}
-                  placeholder="Contoh: DP 65% via transfer, kirim ke alamat..."
-                  className="w-full min-w-0 rounded-xl border px-3 py-2 text-xs outline-none focus:border-pink-500"
-                  style={{ borderColor: PALETTE.border }}
-                />
+          {/* SUMMARY BAR & TOMBOL SIMPAN */}
+          <div
+            className="rounded-[20px] sm:rounded-[22px] p-3.5 sm:p-5 border-[1.5px] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3.5 sm:gap-4 shadow-xs"
+            style={{
+              backgroundColor: PALETTE.white,
+              borderColor: PALETTE.pinkBorder,
+            }}
+          >
+            <div className="flex flex-col gap-0.5 min-w-0">
+              <span className="text-[11px] font-bold text-slate-500">
+                Total Pesanan
+              </span>
+              <div className="flex items-baseline gap-2.5 flex-wrap">
+                <span className="text-xl sm:text-2xl font-black text-slate-900">
+                  {totalOrderQty} pcs
+                </span>
+                <span
+                  className="text-xs font-bold"
+                  style={{ color: PALETTE.pinkDark }}
+                >
+                  {shirtBlocks.length} Model Kaos • Deadline {deadlineDate}
+                </span>
               </div>
+            </div>
 
-              <div className="flex flex-col sm:flex-row gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => handleSaveOrder(true)}
-                  className="py-2.5 px-4 rounded-xl text-xs font-extrabold border cursor-pointer"
-                  style={{
-                    backgroundColor: PALETTE.navySoft,
-                    borderColor: PALETTE.navyBorder,
-                    color: PALETTE.navy,
-                  }}
-                >
-                  Simpan Draft
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSaveOrder(false)}
-                  className="flex-1 py-2.5 px-4 rounded-xl text-xs font-extrabold text-white cursor-pointer"
-                  style={{ backgroundColor: PALETTE.pink }}
-                >
-                  {editingOrderId ? 'Simpan Perubahan' : 'Kirim & Simpan Order'}
-                </button>
-              </div>
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto">
+              <button
+                type="button"
+                onClick={() => handleSaveOrder(true)}
+                className="w-full sm:w-auto px-4 py-3 rounded-xl text-xs font-extrabold border cursor-pointer transition hover:bg-slate-50"
+                style={{
+                  borderColor: PALETTE.border,
+                  backgroundColor: PALETTE.white,
+                  color: PALETTE.ink,
+                }}
+              >
+                Simpan Draft
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSaveOrder(false)}
+                className="w-full sm:w-auto px-5 py-3 rounded-xl text-xs font-extrabold text-white cursor-pointer shadow-sm transition hover:opacity-95"
+                style={{ backgroundColor: PALETTE.pink }}
+              >
+                {editingOrderId
+                  ? 'Simpan & Kirim WA'
+                  : 'Kirim Pesanan via WA'}
+              </button>
             </div>
           </div>
         </div>
       </section>
 
-            {/* 6. KONTAK & FOOTER */}
+      {/* 6. CONTACT PERSON & FOOTER */}
       <footer
         id="contact-person"
         ref={contactRef}
-        className="w-full px-3 sm:px-8 lg:px-12 py-6 border-t border-slate-200 bg-white text-xs text-slate-600 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"
+        className="mt-auto w-full border-t border-slate-200 bg-slate-900 text-slate-200"
       >
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
-          <span className="font-extrabold text-slate-900">{brandName}</span>
-          <span className="text-slate-300">•</span>
+        <div className="w-full px-3 sm:px-8 lg:px-12 py-8 sm:py-10 grid grid-cols-1 md:grid-cols-3 gap-6 sm:gap-8">
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center gap-2">
+              <img
+                src={brandLogoImg}
+                alt={brandName}
+                className="w-7 h-7 rounded-lg object-contain bg-white p-0.5 shrink-0"
+              />
+              <span className="text-base font-black text-white tracking-tight">
+                {brandName}
+              </span>
+            </div>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Layanan pembuatan kaos polos &amp; sablon DTF berkualitas untuk
+              kebutuhan satuan, komunitas, event, maupun brand.
+            </p>
+          </div>
 
-          <a
-            href={`https://wa.me/${String(cleanWaAdmin || '').replace(/\D/g, '')}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold hover:bg-emerald-100 transition"
-            title={`Chat WhatsApp ${cleanWaAdmin}`}
-          >
-            <svg
-              viewBox="0 0 24 24"
-              className="w-3.5 h-3.5 fill-current shrink-0"
-              aria-hidden="true"
-            >
-              <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2zm5.82 14.02c-.24.68-1.41 1.3-1.93 1.38-.5.08-1.13.11-1.82-.11-.42-.13-.96-.31-1.65-.61-2.9-1.25-4.79-4.18-4.94-4.37-.15-.19-1.18-1.57-1.18-3 0-1.43.75-2.13 1.01-2.42.27-.29.59-.36.79-.36.2 0 .4.01.57.01.18 0 .43-.07.67.51.24.58.83 2.02.9 2.17.07.15.12.32.02.52-.1.19-.15.32-.3.49-.15.17-.31.39-.45.52-.15.15-.3.31-.13.6.17.29.76 1.25 1.63 2.02 1.12 1 2.07 1.31 2.36 1.46.29.15.46.12.63-.07.17-.19.73-.85.92-1.14.19-.29.39-.24.65-.15.27.1 1.7.8 1.99.95.29.15.49.22.56.34.07.12.07.7-.17 1.38z" />
-            </svg>
-            <span>WA: {cleanWaAdmin}</span>
-          </a>
+          <div className="flex flex-col gap-2">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-pink-400">
+              Contact Person
+            </span>
+            <p className="text-xs text-slate-300">
+              WhatsApp Admin:{' '}
+              <span className="font-bold text-white">{cleanWaAdmin}</span>
+            </p>
+            <p className="text-xs text-slate-300">
+              Instagram:{' '}
+              <a
+                href={`https://instagram.com/${cleanIgHandle}`}
+                target="_blank"
+                rel="noreferrer"
+                className="font-bold text-pink-300 hover:underline"
+              >
+                @{cleanIgHandle}
+              </a>
+            </p>
+          </div>
 
-          <a
-            href={`https://instagram.com/${String(cleanIgHandle || '').replace(/^@/, '').trim()}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-pink-50 text-pink-700 border border-pink-200 font-semibold hover:bg-pink-100 transition"
-            title={`Buka Instagram @${String(cleanIgHandle || '').replace(/^@/, '')}`}
-          >
-            <svg
-              viewBox="0 0 24 24"
-              className="w-3.5 h-3.5 fill-current shrink-0"
-              aria-hidden="true"
-            >
-              <path d="M7.8 2h8.4C19.4 2 22 4.6 22 7.8v8.4a5.8 5.8 0 0 1-5.8 5.8H7.8C4.6 22 2 19.4 2 16.2V7.8A5.8 5.8 0 0 1 7.8 2zm-.2 2A3.6 3.6 0 0 0 4 7.6v8.8C4 18.39 5.61 20 7.6 20h8.8a3.6 3.6 0 0 0 3.6-3.6V7.6C20 5.61 18.39 4 16.4 4H7.6zm9.65 1.5a1.25 1.25 0 1 1 0 2.5 1.25 1.25 0 0 1 0-2.5zM12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10zm0 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6z" />
-            </svg>
-            <span>@{String(cleanIgHandle || '').replace(/^@/, '')}</span>
-          </a>
+          <div className="flex flex-col gap-2">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-pink-400">
+              Jam Operasional
+            </span>
+            <p className="text-xs text-slate-300">
+              Senin – Sabtu: 08.00 – 17.00 WIB
+            </p>
+            <p className="text-xs text-slate-400">
+              Minggu &amp; Tanggal Merah: Libur / By Appointment
+            </p>
+          </div>
         </div>
 
-        <div className="text-[11px] text-slate-400">
-          Total item aktif: {totalOrderQty} pcs
+        <div className="border-t border-slate-800 px-3 sm:px-8 lg:px-12 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-slate-400">
+          <span>
+            © {new Date().getFullYear()} {brandName}. All rights reserved.
+          </span>
+          <span>
+            Order tercatat: {orders.length} • Dikelola oleh {operatorName}
+          </span>
         </div>
       </footer>
     </div>
   );
 }
-
