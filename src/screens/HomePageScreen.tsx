@@ -1174,26 +1174,6 @@ export default function HomePageScreen({
                 Lacak Pesanan
               </button>
             </div>
-
-            {onOpenStaffLogin && (
-              <div className="flex items-center gap-2">
-                <span className="text-slate-300 hidden sm:inline">|</span>
-                <button
-                  type="button"
-                  onClick={() => onOpenStaffLogin('STAFF')}
-                  className="font-bold text-slate-800 hover:text-pink-600 cursor-pointer transition-colors px-2 py-0.5 rounded-md bg-white border border-slate-200 sm:bg-transparent sm:border-0 sm:p-0"
-                >
-                  Login Staff
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenStaffLogin('OWNER')}
-                  className="font-bold text-pink-600 hover:text-pink-700 cursor-pointer transition-colors px-2 py-0.5 rounded-md bg-pink-50 border border-pink-200 sm:bg-transparent sm:border-0 sm:p-0"
-                >
-                  Login Owner
-                </button>
-              </div>
-            )}
           </div>
         </div>
       </div>

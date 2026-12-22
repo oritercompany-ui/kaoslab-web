@@ -882,7 +882,7 @@ function KaosLabShell({
 export default function App() {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [publicView, setPublicView] = useState<'HOME' | 'LOGIN'>('HOME');
-  const [preferredLoginRole, setPreferredLoginRole] =
+  const [, setPreferredLoginRole] =
     useState<StaffLoginRole>('STAFF');
 
   const [staffAccounts, setUserAccounts] = useState<KaosLabUserAccount[]>(
@@ -1546,17 +1546,6 @@ export default function App() {
             >
               ← Kembali ke Halaman Utama &amp; Pemesanan
             </button>
-
-            <span
-              className="px-3 py-1.5 rounded-xl text-[11px] font-extrabold border"
-              style={{
-                backgroundColor: PND_ACCENT.pinkSoft,
-                borderColor: PND_ACCENT.pinkBorder,
-                color: PND_ACCENT.pinkDark,
-              }}
-            >
-              Role: {preferredLoginRole}
-            </span>
           </div>
 
           <AuthScreen
