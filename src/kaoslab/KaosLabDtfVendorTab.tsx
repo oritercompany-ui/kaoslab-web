@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   calculateChargedDtfMeters,
   formatRupiah,
@@ -41,6 +41,123 @@ const PND_ADMIN = {
   border: '#DCE3EE',
 };
 
+const DTF_LOCAL_KEY = 'kaoslab_dtf_prices_v1';
+const VENDOR_LOCAL_KEY = 'kaoslab_vendors_v1';
+const CONFIG_LOCAL_KEY = 'kaoslab_pricing_config_v1';
+
+let memoryFallbackDtf: DtfPriceItem[] = [];
+let memoryFallbackVendors: Vendor[] = [];
+let memoryFallbackConfig: PricingConfig | null = null;
+
+function resolveSupabaseConfig(
+  supabaseUrl?: string,
+  supabaseAnonKey?: string
+): { url?: string; anonKey?: string } {
+  const envUrl =
+    typeof import.meta !== 'undefined' && import.meta.env
+      ? String(import.meta.env.VITE_SUPABASE_URL ?? '')
+      : '';
+  const envKey =
+    typeof import.meta !== 'undefined' && import.meta.env
+      ? String(import.meta.env.VITE_SUPABASE_ANON_KEY ?? '')
+      : '';
+
+  const url = (supabaseUrl || envUrl).trim().replace(/\/+$/, '');
+  const anonKey = (supabaseAnonKey || envKey).trim();
+
+  return {
+    url: url || undefined,
+    anonKey: anonKey || undefined,
+  };
+}
+
+function readLocalDtf(): DtfPriceItem[] {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(DTF_LOCAL_KEY);
+      if (raw !== null) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          memoryFallbackDtf = parsed;
+          return parsed;
+        }
+      }
+    }
+  } catch {
+    // Abaikan error penyimpanan browser
+  }
+  return memoryFallbackDtf;
+}
+
+function writeLocalDtf(items: DtfPriceItem[]): void {
+  memoryFallbackDtf = items;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(DTF_LOCAL_KEY, JSON.stringify(items));
+    }
+  } catch {
+    // Abaikan error penyimpanan browser
+  }
+}
+
+function readLocalVendors(): Vendor[] {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(VENDOR_LOCAL_KEY);
+      if (raw !== null) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          memoryFallbackVendors = parsed;
+          return parsed;
+        }
+      }
+    }
+  } catch {
+    // Abaikan error penyimpanan browser
+  }
+  return memoryFallbackVendors;
+}
+
+function writeLocalVendors(items: Vendor[]): void {
+  memoryFallbackVendors = items;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(VENDOR_LOCAL_KEY, JSON.stringify(items));
+    }
+  } catch {
+    // Abaikan error penyimpanan browser
+  }
+}
+
+function readLocalConfig(fallback: PricingConfig): PricingConfig {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(CONFIG_LOCAL_KEY);
+      if (raw !== null) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          memoryFallbackConfig = parsed as PricingConfig;
+          return memoryFallbackConfig;
+        }
+      }
+    }
+  } catch {
+    // Abaikan error penyimpanan browser
+  }
+  return memoryFallbackConfig ?? fallback;
+}
+
+function writeLocalConfig(cfg: PricingConfig): void {
+  memoryFallbackConfig = cfg;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(CONFIG_LOCAL_KEY, JSON.stringify(cfg));
+    }
+  } catch {
+    // Abaikan error penyimpanan browser
+  }
+}
+
 function parseNum(input: string, fallback = 0): number {
   const cleaned = input.replace(/[^\d-]/g, '');
   const n = Number(cleaned);
@@ -59,16 +176,106 @@ export default function KaosLabDtfVendorTab({
   supabaseAnonKey,
 }: KaosLabDtfVendorTabProps) {
   const [selectedDtfCode, setSelectedDtfCode] = useState<DtfSizeCode>('A4');
+  const [statusBanner, setStatusBanner] = useState<string>('');
+
+  const [localDtfPrices, setLocalDtfPrices] = useState<DtfPriceItem[]>(() => {
+    if (Array.isArray(dtfPrices) && dtfPrices.length > 0) return dtfPrices;
+    return readLocalDtf();
+  });
+
+  const [localVendors, setLocalVendors] = useState<Vendor[]>(() => {
+    if (Array.isArray(vendors) && vendors.length > 0) return vendors;
+    return readLocalVendors();
+  });
+
+  const [localConfig, setLocalConfig] = useState<PricingConfig>(() =>
+    readLocalConfig(pricingConfig)
+  );
+
+  const latestDtfRef = useRef<DtfPriceItem[]>(localDtfPrices);
+  const latestVendorsRef = useRef<Vendor[]>(localVendors);
+  const latestConfigRef = useRef<PricingConfig>(localConfig);
 
   useEffect(() => {
-    if (dtfPrices.length > 0 && !dtfPrices.some((d) => d.code === selectedDtfCode)) {
-      setSelectedDtfCode(dtfPrices[0].code);
+    latestDtfRef.current = localDtfPrices;
+  }, [localDtfPrices]);
+
+  useEffect(() => {
+    latestVendorsRef.current = localVendors;
+  }, [localVendors]);
+
+  useEffect(() => {
+    latestConfigRef.current = localConfig;
+  }, [localConfig]);
+
+  useEffect(() => {
+    if (Array.isArray(dtfPrices) && dtfPrices.length > 0) {
+      latestDtfRef.current = dtfPrices;
+      setLocalDtfPrices(dtfPrices);
+      writeLocalDtf(dtfPrices);
     }
-  }, [dtfPrices, selectedDtfCode]);
+  }, [dtfPrices]);
+
+  useEffect(() => {
+    if (Array.isArray(vendors) && vendors.length > 0) {
+      latestVendorsRef.current = vendors;
+      setLocalVendors(vendors);
+      writeLocalVendors(vendors);
+    }
+  }, [vendors]);
+
+  useEffect(() => {
+    if (pricingConfig && typeof pricingConfig === 'object') {
+      latestConfigRef.current = pricingConfig;
+      setLocalConfig(pricingConfig);
+      writeLocalConfig(pricingConfig);
+    }
+  }, [pricingConfig]);
+
+  const commitDtfPrices = useCallback(
+    (next: DtfPriceItem[]) => {
+      latestDtfRef.current = next;
+      setLocalDtfPrices(next);
+      writeLocalDtf(next);
+      onChangeDtfPrices(next);
+    },
+    [onChangeDtfPrices]
+  );
+
+  const commitVendors = useCallback(
+    (next: Vendor[]) => {
+      latestVendorsRef.current = next;
+      setLocalVendors(next);
+      writeLocalVendors(next);
+      onChangeVendors(next);
+    },
+    [onChangeVendors]
+  );
+
+  const commitPricingConfig = useCallback(
+    (next: PricingConfig) => {
+      latestConfigRef.current = next;
+      setLocalConfig(next);
+      writeLocalConfig(next);
+      onChangePricingConfig(next);
+    },
+    [onChangePricingConfig]
+  );
+
+  useEffect(() => {
+    if (
+      localDtfPrices.length > 0 &&
+      !localDtfPrices.some((d) => d.code === selectedDtfCode)
+    ) {
+      setSelectedDtfCode(localDtfPrices[0].code);
+    }
+  }, [localDtfPrices, selectedDtfCode]);
 
   const selectedDtf = useMemo(
-    () => dtfPrices.find((d) => d.code === selectedDtfCode) ?? dtfPrices[0],
-    [dtfPrices, selectedDtfCode]
+    () =>
+      localDtfPrices.find((d) => d.code === selectedDtfCode) ??
+      localDtfPrices[0],
+    [localDtfPrices, selectedDtfCode]
   );
 
   const [dtfRetailInput, setDtfRetailInput] = useState<string>(
@@ -88,8 +295,9 @@ export default function KaosLabDtfVendorTab({
 
   const activeVendor = useMemo(
     () =>
-      vendors.find((v) => v.id === pricingConfig.activeVendorId) ?? vendors[0],
-    [vendors, pricingConfig.activeVendorId]
+      localVendors.find((v) => v.id === localConfig.activeVendorId) ??
+      localVendors[0],
+    [localVendors, localConfig.activeVendorId]
   );
 
   const [vendorPriceInput, setVendorPriceInput] = useState<string>(
@@ -101,9 +309,18 @@ export default function KaosLabDtfVendorTab({
   const [newVendorLength, setNewVendorLength] = useState<string>('100');
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
 
+  const resolvedSb = useMemo(
+    () => resolveSupabaseConfig(supabaseUrl, supabaseAnonKey),
+    [supabaseUrl, supabaseAnonKey]
+  );
+
   const syncOpts = useMemo(
-    () => ({ supabaseUrl, supabaseAnonKey, operatorName }),
-    [supabaseUrl, supabaseAnonKey, operatorName]
+    () => ({
+      supabaseUrl: resolvedSb.url,
+      supabaseAnonKey: resolvedSb.anonKey,
+      operatorName,
+    }),
+    [resolvedSb.url, resolvedSb.anonKey, operatorName]
   );
 
   useEffect(() => {
@@ -120,47 +337,95 @@ export default function KaosLabDtfVendorTab({
     }
   }, [activeVendor]);
 
+  // Load awal otomatis dari Supabase saat komponen mount
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const { dtfPrices: remoteDtf, vendors: remoteVendors } =
+          await pullDtfVendorDataFromSupabase(syncOpts);
+        if (!active) return;
+
+        let loadedCount = 0;
+        if (Array.isArray(remoteDtf) && remoteDtf.length > 0) {
+          commitDtfPrices(remoteDtf);
+          loadedCount += remoteDtf.length;
+        }
+        if (Array.isArray(remoteVendors) && remoteVendors.length > 0) {
+          commitVendors(remoteVendors);
+          loadedCount += remoteVendors.length;
+        }
+
+        if (loadedCount > 0) {
+          setStatusBanner(
+            `Terhubung ke Supabase: ${remoteDtf?.length ?? 0} tarif DTF & ${remoteVendors?.length ?? 0} vendor dimuat.`
+          );
+        } else {
+          if (latestDtfRef.current.length > 0) {
+            onChangeDtfPrices(latestDtfRef.current);
+          }
+          if (latestVendorsRef.current.length > 0) {
+            onChangeVendors(latestVendorsRef.current);
+          }
+        }
+      } catch {
+        if (!active) return;
+        if (latestDtfRef.current.length > 0) {
+          onChangeDtfPrices(latestDtfRef.current);
+        }
+        if (latestVendorsRef.current.length > 0) {
+          onChangeVendors(latestVendorsRef.current);
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncOpts.supabaseUrl, syncOpts.supabaseAnonKey]);
+
   const handlePullFromSupabase = useCallback(async () => {
     if (isSyncing) return;
     setIsSyncing(true);
+    setStatusBanner('Menarik tarif DTF & data vendor dari Supabase...');
     try {
       const { dtfPrices: remoteDtf, vendors: remoteVendors } =
         await pullDtfVendorDataFromSupabase(syncOpts);
       if (remoteDtf && remoteDtf.length > 0) {
-        onChangeDtfPrices(remoteDtf);
+        commitDtfPrices(remoteDtf);
       }
       if (remoteVendors && remoteVendors.length > 0) {
-        onChangeVendors(remoteVendors);
+        commitVendors(remoteVendors);
       }
       if (
         (remoteDtf && remoteDtf.length > 0) ||
         (remoteVendors && remoteVendors.length > 0)
       ) {
-        window.alert(
-          'Sinkron Berhasil: Data tarif DTF & vendor ditarik dari Supabase.'
+        setStatusBanner(
+          `Sinkron berhasil: ${remoteDtf?.length ?? 0} tarif DTF & ${remoteVendors?.length ?? 0} vendor dimuat dari Supabase.`
         );
       } else {
-        window.alert(
-          'Info: Belum ada data DTF/vendor di Supabase atau key belum diatur.'
+        setStatusBanner(
+          'Belum ada data DTF/vendor di Supabase atau konfigurasi key belum diatur.'
         );
       }
     } catch (err) {
-      window.alert(
-        `Gagal Tarik DB: ${
+      setStatusBanner(
+        `Gagal tarik DB: ${
           err instanceof Error ? err.message : 'Terjadi kesalahan sinkronisasi.'
         }`
       );
     } finally {
       setIsSyncing(false);
     }
-  }, [isSyncing, syncOpts, onChangeDtfPrices, onChangeVendors]);
+  }, [isSyncing, syncOpts, commitDtfPrices, commitVendors]);
 
   const layoutComparison = useMemo(() => {
     const w = Math.max(1, parseNum(layoutWidthCm, 30));
     const h = Math.max(1, parseNum(layoutHeightCm, 40));
     const q = Math.max(1, parseNum(layoutQty, 1));
 
-    return vendors
+    return localVendors
       .filter((v) => v.isActive)
       .map((v) => {
         const meters = calculateChargedDtfMeters({
@@ -172,9 +437,9 @@ export default function KaosLabDtfVendorTab({
         const cost = meters * v.pricePerMeter;
         return { vendor: v, meters, cost };
       });
-  }, [vendors, selectedDtfCode, layoutWidthCm, layoutHeightCm, layoutQty]);
+  }, [localVendors, selectedDtfCode, layoutWidthCm, layoutHeightCm, layoutQty]);
 
-  const handleSaveDtfPricing = useCallback(() => {
+  const handleSaveDtfPricing = useCallback(async () => {
     if (!selectedDtf) return;
     const nextRetail = Math.max(
       0,
@@ -197,24 +462,34 @@ export default function KaosLabDtfVendorTab({
       updatedAt: new Date().toISOString(),
     };
 
-    onChangeDtfPrices(
-      dtfPrices.map((d) => (d.code === selectedDtf.code ? updatedItem : d))
+    const nextList = latestDtfRef.current.map((d) =>
+      d.code === selectedDtf.code ? updatedItem : d
     );
-    void syncDtfPriceToSupabase(updatedItem, syncOpts);
-    window.alert(
-      `Tersimpan: Tarif DTF ${selectedDtf.code} diperbarui & disinkronkan.`
-    );
+    commitDtfPrices(nextList);
+    setStatusBanner(`Menyimpan tarif DTF ${selectedDtf.code} ke Supabase...`);
+
+    try {
+      await syncDtfPriceToSupabase(updatedItem, syncOpts);
+      setStatusBanner(
+        `Tersimpan di Supabase: Tarif DTF ${selectedDtf.code} (Eceran ${formatRupiah(nextRetail)} • Grosir ${formatRupiah(nextWholesale)} • HPP ${formatRupiah(nextHpp)}).`
+      );
+    } catch (err) {
+      setStatusBanner(
+        `Tarif DTF ${selectedDtf.code} tersimpan lokal, gagal sync Supabase: ${
+          err instanceof Error ? err.message : 'Kesalahan jaringan/DB.'
+        }`
+      );
+    }
   }, [
     selectedDtf,
     dtfRetailInput,
     dtfWholesaleInput,
     dtfVendorHppInput,
-    onChangeDtfPrices,
-    dtfPrices,
+    commitDtfPrices,
     syncOpts,
   ]);
 
-  const handleSaveActiveVendorPrice = useCallback(() => {
+  const handleSaveActiveVendorPrice = useCallback(async () => {
     if (!activeVendor) return;
     const nextPrice = Math.max(
       0,
@@ -226,19 +501,55 @@ export default function KaosLabDtfVendorTab({
       updatedAt: new Date().toISOString().slice(0, 10),
     };
 
-    onChangeVendors(
-      vendors.map((v) => (v.id === activeVendor.id ? updatedVendor : v))
+    const nextList = latestVendorsRef.current.map((v) =>
+      v.id === activeVendor.id ? updatedVendor : v
     );
-    void syncVendorToSupabase(updatedVendor, syncOpts);
-    window.alert(
-      `Tersimpan: Tarif ${activeVendor.name} diperbarui ke ${formatRupiah(nextPrice)}/m.`
-    );
-  }, [activeVendor, vendorPriceInput, onChangeVendors, vendors, syncOpts]);
+    commitVendors(nextList);
+    setStatusBanner(`Menyimpan tarif ${activeVendor.name} ke Supabase...`);
 
-  const handleAddVendor = useCallback(() => {
+    try {
+      await syncVendorToSupabase(updatedVendor, syncOpts);
+      setStatusBanner(
+        `Tersimpan di Supabase: Tarif ${activeVendor.name} diperbarui ke ${formatRupiah(nextPrice)}/m.`
+      );
+    } catch (err) {
+      setStatusBanner(
+        `Tarif ${activeVendor.name} tersimpan lokal, gagal sync Supabase: ${
+          err instanceof Error ? err.message : 'Kesalahan jaringan/DB.'
+        }`
+      );
+    }
+  }, [activeVendor, vendorPriceInput, commitVendors, syncOpts]);
+
+  const handleSelectVendor = useCallback(
+    async (vendorId: string) => {
+      const nextConfig: PricingConfig = {
+        ...latestConfigRef.current,
+        activeVendorId: vendorId,
+      };
+      commitPricingConfig(nextConfig);
+      const chosen = latestVendorsRef.current.find((v) => v.id === vendorId);
+      setStatusBanner(
+        `Vendor aktif: ${chosen?.name ?? vendorId}. Menyimpan preferensi...`
+      );
+      try {
+        await syncPricingConfigToSupabase(nextConfig, syncOpts);
+        setStatusBanner(
+          `Vendor aktif tersimpan: ${chosen?.name ?? vendorId}.`
+        );
+      } catch {
+        setStatusBanner(
+          `Vendor aktif dipilih lokal: ${chosen?.name ?? vendorId}.`
+        );
+      }
+    },
+    [commitPricingConfig, syncOpts]
+  );
+
+  const handleAddVendor = useCallback(async () => {
     const cleanName = newVendorName.trim();
     if (!cleanName) {
-      window.alert('Validasi: Nama vendor DTF wajib diisi.');
+      setStatusBanner('Validasi: Nama vendor DTF wajib diisi.');
       return;
     }
     const pricePerMeter = Math.max(0, parseNum(newVendorPrice, 28000));
@@ -257,27 +568,37 @@ export default function KaosLabDtfVendorTab({
     };
 
     const nextConfig: PricingConfig = {
-      ...pricingConfig,
+      ...latestConfigRef.current,
       activeVendorId: id,
     };
 
-    onChangeVendors([...vendors, created]);
-    onChangePricingConfig(nextConfig);
-    void syncVendorToSupabase(created, syncOpts);
-    void syncPricingConfigToSupabase(nextConfig, syncOpts);
+    commitVendors([...latestVendorsRef.current, created]);
+    commitPricingConfig(nextConfig);
     setNewVendorName('');
-    window.alert(
-      `Vendor Ditambahkan: ${cleanName} aktif dipilih & disinkronkan.`
-    );
+    setStatusBanner(`Menyimpan vendor baru "${cleanName}" ke Supabase...`);
+
+    try {
+      await Promise.all([
+        syncVendorToSupabase(created, syncOpts),
+        syncPricingConfigToSupabase(nextConfig, syncOpts),
+      ]);
+      setStatusBanner(
+        `Tersimpan di Supabase: Vendor "${cleanName}" (${formatRupiah(pricePerMeter)}/m, ${widthCm}×${lengthCm} cm) aktif dipilih.`
+      );
+    } catch (err) {
+      setStatusBanner(
+        `Vendor "${cleanName}" tersimpan lokal, gagal sync Supabase: ${
+          err instanceof Error ? err.message : 'Kesalahan jaringan/DB.'
+        }`
+      );
+    }
   }, [
     newVendorName,
     newVendorPrice,
     newVendorWidth,
     newVendorLength,
-    onChangeVendors,
-    vendors,
-    onChangePricingConfig,
-    pricingConfig,
+    commitVendors,
+    commitPricingConfig,
     syncOpts,
   ]);
 
@@ -331,12 +652,13 @@ export default function KaosLabDtfVendorTab({
             1. Tarif Ukuran DTF
           </span>
           <span className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
-            Pilih ukuran cetak lalu atur harga eceran, grosir, dan HPP vendor per pcs.
+            Pilih ukuran cetak lalu atur harga eceran, grosir, dan HPP vendor per
+            pcs.
           </span>
         </div>
 
         <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-          {dtfPrices.map((d) => {
+          {localDtfPrices.map((d) => {
             const active = d.code === selectedDtf?.code;
             return (
               <button
@@ -431,7 +753,7 @@ export default function KaosLabDtfVendorTab({
 
         <button
           type="button"
-          onClick={handleSaveDtfPricing}
+          onClick={() => void handleSaveDtfPricing()}
           className="px-4 py-2.5 rounded-xl text-xs font-extrabold border cursor-pointer self-start"
           style={{
             backgroundColor: PND_ADMIN.navySoft,
@@ -452,10 +774,7 @@ export default function KaosLabDtfVendorTab({
         }}
       >
         <div className="flex flex-col gap-0.5">
-          <span
-            className="text-xs font-bold"
-            style={{ color: PND_ADMIN.navy }}
-          >
+          <span className="text-xs font-bold" style={{ color: PND_ADMIN.navy }}>
             2. Kalkulator Layout DTF (cm x cm)
           </span>
           <span className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
@@ -560,29 +879,19 @@ export default function KaosLabDtfVendorTab({
           borderColor: PND_ADMIN.border,
         }}
       >
-        <span
-          className="text-xs font-bold"
-          style={{ color: PND_ADMIN.navy }}
-        >
+        <span className="text-xs font-bold" style={{ color: PND_ADMIN.navy }}>
           3. Vendor Aktif
         </span>
 
         <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-          {vendors.map((v) => {
+          {localVendors.map((v) => {
             const selected = v.id === activeVendor?.id;
             return (
               <button
                 key={v.id}
                 type="button"
                 aria-pressed={selected}
-                onClick={() => {
-                  const nextConfig = {
-                    ...pricingConfig,
-                    activeVendorId: v.id,
-                  };
-                  onChangePricingConfig(nextConfig);
-                  void syncPricingConfigToSupabase(nextConfig, syncOpts);
-                }}
+                onClick={() => void handleSelectVendor(v.id)}
                 className="px-3.5 py-2 rounded-full text-xs font-extrabold border shrink-0 cursor-pointer transition"
                 style={{
                   backgroundColor: selected ? PND_ADMIN.navy : PND_ADMIN.navySoft,
@@ -622,7 +931,7 @@ export default function KaosLabDtfVendorTab({
               />
               <button
                 type="button"
-                onClick={handleSaveActiveVendorPrice}
+                onClick={() => void handleSaveActiveVendorPrice()}
                 className="px-3.5 py-2.5 rounded-xl text-xs font-extrabold border shrink-0 cursor-pointer"
                 style={{
                   backgroundColor: PND_ADMIN.navySoft,
@@ -740,13 +1049,29 @@ export default function KaosLabDtfVendorTab({
 
         <button
           type="button"
-          onClick={handleAddVendor}
+          onClick={() => void handleAddVendor()}
           className="w-full py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold text-white cursor-pointer mt-1"
           style={{ backgroundColor: PND_ADMIN.pink }}
         >
           + Tambah Vendor
         </button>
       </div>
+
+      {/* STATUS SIMPAN / SINKRONISASI PALING BAWAH */}
+      {statusBanner && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-xl px-3.5 py-2.5 text-xs font-bold border"
+          style={{
+            backgroundColor: PND_ADMIN.navySoft,
+            borderColor: PND_ADMIN.border,
+            color: PND_ADMIN.navy,
+          }}
+        >
+          {statusBanner}
+        </div>
+      )}
     </div>
   );
 }

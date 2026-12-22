@@ -494,6 +494,13 @@ export default function KaosLabStockTab({
         }
       } else {
         setStockAlertNotice('');
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('kaoslab:send-to-order', {
+              detail: enrichedPayload,
+            })
+          );
+        }
       }
 
       if (onSendStockToOrderScreen) {

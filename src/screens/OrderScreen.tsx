@@ -26,6 +26,19 @@ import type {
 
 export type OrderScreenMode = 'CREATE' | 'LIST';
 
+export interface StockToOrderPayload {
+  productId: string;
+  productName: string;
+  color: string;
+  size: SizeCode;
+  qty: number;
+  stockId?: string;
+  availableStock?: number;
+  isOutOfStock?: boolean;
+  unitPrice?: number;
+  message?: string;
+}
+
 export interface OrderScreenProps {
   products: Product[];
   dtfPrices: DtfPriceItem[];
@@ -93,6 +106,7 @@ const PALETTE = {
   surface: '#F8FAFC',
   ink: '#0F172A',
   muted: '#5B677B',
+  navyMuted: '#475569',
   border: '#CBD5E1',
   pink: '#EC4899',
   pinkDark: '#BE185D',
@@ -485,6 +499,7 @@ export default function OrderScreen({
   dtfPrices,
   vendors,
   pricingConfig,
+  stocks,
   orders,
   editingOrder,
   onClearEditingOrder,
@@ -503,6 +518,12 @@ export default function OrderScreen({
   const [shirtBlocks, setShirtBlocks] = useState<ShirtOrderBlock[]>(() => [
     createEmptyShirtBlock(),
   ]);
+
+  const [stockAlertBanner, setStockAlertBanner] = useState<string>('');
+  const [blockStockWarnings, setBlockStockWarnings] = useState<
+    Record<string, string>
+  >({});
+  const lastHandledStockEventRef = useRef<string>('');
 
   const [mockup, setMockup] = useState<UploadedAssetProof | null>(null);
   const [manualMockupUri, setManualMockupUri] = useState<string>('');
@@ -543,6 +564,34 @@ export default function OrderScreen({
     return active.length > 0 ? active : dtfPrices;
   }, [dtfPrices]);
 
+  const getProductAvailableStock = useCallback(
+    (
+      productId: string,
+      productName?: string,
+      color?: string,
+      size?: SizeCode
+    ) => {
+      const cleanColor = (color ?? '').trim().toLowerCase();
+      return stocks.reduce((sum, st) => {
+        const stQty = Math.max(0, Number(st.quantity) || 0);
+        const matchProd =
+          (productId && st.productId === productId) ||
+          (productName &&
+            st.productName.trim().toLowerCase() ===
+              productName.trim().toLowerCase());
+        if (!matchProd) return sum;
+        if (cleanColor && st.color.trim().toLowerCase() !== cleanColor) {
+          return sum;
+        }
+        if (size && st.size !== size) {
+          return sum;
+        }
+        return sum + stQty;
+      }, 0);
+    },
+    [stocks]
+  );
+
   const resetForm = useCallback(() => {
     setEditingOrderId(null);
     setSelectedStatus('NEW');
@@ -551,6 +600,8 @@ export default function OrderScreen({
     setCustomerPhone('');
     setOrderNotes('');
     setShirtBlocks([createEmptyShirtBlock()]);
+    setStockAlertBanner('');
+    setBlockStockWarnings({});
     setMockup(null);
     setManualMockupUri('');
     setPaymentMethod('TRANSFER');
@@ -768,6 +819,142 @@ export default function OrderScreen({
     onActiveDraftChange?.(flattenedItems);
   }, [flattenedItems, onActiveDraftChange]);
 
+  const applyStockPayloadToOrderForm = useCallback(
+    (payload: StockToOrderPayload) => {
+      if (!payload) return;
+
+      const matchedProd =
+        masterProductCatalog.find(
+          (p) =>
+            (payload.productId && p.id === payload.productId) ||
+            (payload.productName &&
+              p.name.trim().toLowerCase() ===
+                payload.productName.trim().toLowerCase())
+        ) ?? null;
+
+      const matchedStock =
+        stocks.find(
+          (s) =>
+            (payload.stockId && s.id === payload.stockId) ||
+            (s.productId === (matchedProd?.id ?? payload.productId) &&
+              s.color.trim().toLowerCase() ===
+                String(payload.color ?? '')
+                  .trim()
+                  .toLowerCase() &&
+              (!payload.size || s.size === payload.size))
+        ) ?? null;
+
+      const available =
+        typeof payload.availableStock === 'number'
+          ? payload.availableStock
+          : matchedStock
+            ? Math.max(0, Number(matchedStock.quantity) || 0)
+            : getProductAvailableStock(
+                matchedProd?.id ?? payload.productId,
+                matchedProd?.name ?? payload.productName,
+                payload.color,
+                payload.size
+              );
+
+      const targetSize: SizeCode = payload.size ?? matchedStock?.size ?? 'L';
+      const targetColor = String(
+        payload.color ?? matchedStock?.color ?? ''
+      ).trim();
+
+      if (available <= 0) {
+        const msg =
+          payload.message ||
+          `Peringatan Stok Kosong: ${
+            matchedProd?.name || payload.productName || 'Produk'
+          }${targetColor ? ` • ${targetColor}` : ''} • Size ${targetSize} stoknya 0 pcs.`;
+        setStockAlertBanner(msg);
+        return;
+      }
+
+      const qtyToSet = Math.min(available, Math.max(1, Number(payload.qty) || 1));
+      setStockAlertBanner('');
+
+      setShirtBlocks((prev) => {
+        const baseBlock = prev[0] ?? createEmptyShirtBlock();
+        const nextSizeQty: SizeQuantityForm = {
+          ...(baseBlock.sizeQuantities ?? {}),
+          [targetSize]: Math.min(
+            available,
+            (Number(baseBlock.sizeQuantities?.[targetSize] ?? 0) || 0) + qtyToSet
+          ),
+        };
+
+        const updatedFirst: ShirtOrderBlock = {
+          ...baseBlock,
+          productId: matchedProd?.id || payload.productId || baseBlock.productId,
+          productName:
+            matchedProd?.name || payload.productName || baseBlock.productName,
+          fabric: matchedProd?.fabric ?? baseBlock.fabric,
+          gramasi: matchedProd?.gramasi ?? baseBlock.gramasi,
+          sleeve: matchedProd
+            ? toSleeveType(matchedProd.sleeve, baseBlock.sleeve)
+            : baseBlock.sleeve,
+          customSleeveName: matchedProd
+            ? getProductModelLabel(matchedProd)
+            : baseBlock.customSleeveName,
+          color: targetColor || baseBlock.color,
+          sizeQuantities: nextSizeQty,
+          customShirtPrice:
+            typeof payload.unitPrice === 'number' && payload.unitPrice > 0
+              ? payload.unitPrice
+              : baseBlock.customShirtPrice ?? matchedProd?.retailPrice,
+        };
+
+        setBlockStockWarnings((prevWarn) => {
+          const next = { ...prevWarn };
+          delete next[updatedFirst.id];
+          return next;
+        });
+
+        return [updatedFirst, ...prev.slice(1)];
+      });
+    },
+    [masterProductCatalog, stocks, getProductAvailableStock]
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const handleStockEvent = (ev: Event) => {
+      const customEv = ev as CustomEvent<Record<string, unknown>>;
+      const detail = customEv.detail;
+      if (!detail || typeof detail !== 'object') return;
+
+      const sig = JSON.stringify(detail);
+      if (lastHandledStockEventRef.current === sig) return;
+      lastHandledStockEventRef.current = sig;
+
+      applyStockPayloadToOrderForm({
+        productId: String(detail.productId ?? ''),
+        productName: String(detail.productName ?? ''),
+        color: String(detail.color ?? ''),
+        size: detail.size as SizeCode | undefined,
+        qty: Number(detail.qty ?? 1),
+        stockId: detail.stockId ? String(detail.stockId) : undefined,
+        availableStock:
+          typeof detail.availableStock === 'number'
+            ? detail.availableStock
+            : undefined,
+        isOutOfStock: Boolean(detail.isOutOfStock),
+        unitPrice:
+          typeof detail.unitPrice === 'number' ? detail.unitPrice : undefined,
+        message: detail.message ? String(detail.message) : undefined,
+      });
+    };
+
+    window.addEventListener('kaoslab:stock-alert', handleStockEvent);
+    window.addEventListener('kaoslab:send-to-order', handleStockEvent);
+    return () => {
+      window.removeEventListener('kaoslab:stock-alert', handleStockEvent);
+      window.removeEventListener('kaoslab:send-to-order', handleStockEvent);
+    };
+  }, [applyStockPayloadToOrderForm]);
+
   const handleAddShirtBlock = useCallback(() => {
     setShirtBlocks((prev) => [...prev, createEmptyShirtBlock()]);
   }, []);
@@ -776,6 +963,11 @@ export default function OrderScreen({
     setShirtBlocks((prev) =>
       prev.length <= 1 ? prev : prev.filter((b) => b.id !== blockId)
     );
+    setBlockStockWarnings((prev) => {
+      const next = { ...prev };
+      delete next[blockId];
+      return next;
+    });
   }, []);
 
   const updateShirtBlock = useCallback(
@@ -789,6 +981,29 @@ export default function OrderScreen({
 
   const handleSelectMasterProduct = useCallback(
     (blockId: string, prod: Product) => {
+      const availQty = getProductAvailableStock(prod.id, prod.name);
+      if (availQty <= 0) {
+        setBlockStockWarnings((prev) => ({
+          ...prev,
+          [blockId]: `Stok kaos "${prod.name}" kosong (0 pcs). Tidak bisa dipilih/diisi sampai stok tersedia.`,
+        }));
+        return;
+      }
+
+      setBlockStockWarnings((prev) => {
+        const next = { ...prev };
+        delete next[blockId];
+        return next;
+      });
+
+      const firstReadyStock = stocks.find(
+        (st) =>
+          (st.productId === prod.id ||
+            st.productName.trim().toLowerCase() ===
+              prod.name.trim().toLowerCase()) &&
+          (Number(st.quantity) || 0) > 0
+      );
+
       const modelLabel = getProductModelLabel(prod);
       updateShirtBlock(blockId, (blk) => {
         const isSame = blk.productId === prod.id;
@@ -803,6 +1018,14 @@ export default function OrderScreen({
             customShirtPrice: undefined,
           };
         }
+
+        const nextSizeQuantities: SizeQuantityForm =
+          Object.keys(blk.sizeQuantities ?? {}).length > 0
+            ? { ...(blk.sizeQuantities ?? {}) }
+            : firstReadyStock
+              ? { [firstReadyStock.size]: 1 }
+              : {};
+
         return {
           ...blk,
           productId: prod.id,
@@ -815,12 +1038,15 @@ export default function OrderScreen({
               ? prod.customSleeveName || modelLabel
               : modelLabel,
           color:
-            blk.color && prod.colors?.includes(blk.color) ? blk.color : '',
+            blk.color && prod.colors?.includes(blk.color)
+              ? blk.color
+              : firstReadyStock?.color || blk.color || '',
+          sizeQuantities: nextSizeQuantities,
           customShirtPrice: prod.retailPrice,
         };
       });
     },
-    [updateShirtBlock]
+    [getProductAvailableStock, stocks, updateShirtBlock]
   );
 
   const handleSelectMasterModel = useCallback(
@@ -1211,6 +1437,27 @@ export default function OrderScreen({
         </div>
       </div>
 
+      {stockAlertBanner && (
+        <div
+          role="alert"
+          className="rounded-2xl px-3.5 py-2.5 border flex items-center justify-between gap-2 text-xs font-extrabold"
+          style={{
+            backgroundColor: PALETTE.roseSoft,
+            borderColor: PALETTE.rose,
+            color: PALETTE.rose,
+          }}
+        >
+          <span>{stockAlertBanner}</span>
+          <button
+            type="button"
+            onClick={() => setStockAlertBanner('')}
+            className="text-[11px] font-bold underline cursor-pointer shrink-0"
+          >
+            Tutup
+          </button>
+        </div>
+      )}
+
       {/* 1. KONSUMEN & STATUS — PINK */}
       <div
         className="rounded-[20px] p-3.5 border flex flex-col gap-2.5"
@@ -1437,32 +1684,61 @@ export default function OrderScreen({
                 </span>
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 pt-0.5">
                   {masterProductCatalog.map((prod) => {
+                    const availQty = getProductAvailableStock(
+                      prod.id,
+                      prod.name
+                    );
+                    const isOutOfStock = availQty <= 0;
                     const selected =
-                      metrics.matchedProduct?.id === prod.id ||
-                      (Boolean(block.productName.trim()) &&
-                        prod.name.trim().toLowerCase() ===
-                          block.productName.trim().toLowerCase());
+                      !isOutOfStock &&
+                      (metrics.matchedProduct?.id === prod.id ||
+                        (Boolean(block.productName.trim()) &&
+                          prod.name.trim().toLowerCase() ===
+                            block.productName.trim().toLowerCase()));
                     return (
                       <button
                         key={prod.id}
                         type="button"
+                        disabled={isOutOfStock}
                         onClick={() => handleSelectMasterProduct(block.id, prod)}
-                        className="px-3 py-1.5 rounded-[10px] border text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0 transition"
+                        className="px-3 py-1.5 rounded-[10px] border text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0 transition disabled:opacity-55 disabled:cursor-not-allowed"
                         style={{
-                          backgroundColor: selected
-                            ? PALETTE.navy
-                            : PALETTE.white,
-                          borderColor: selected
-                            ? PALETTE.navy
-                            : PALETTE.navyBorder,
-                          color: selected ? PALETTE.white : PALETTE.ink,
+                          backgroundColor: isOutOfStock
+                            ? PALETTE.roseSoft
+                            : selected
+                              ? PALETTE.navy
+                              : PALETTE.white,
+                          borderColor: isOutOfStock
+                            ? PALETTE.rose
+                            : selected
+                              ? PALETTE.navy
+                              : PALETTE.navyBorder,
+                          color: isOutOfStock
+                            ? PALETTE.rose
+                            : selected
+                              ? PALETTE.white
+                              : PALETTE.ink,
                         }}
                       >
-                        {prod.name}
+                        {prod.name} (
+                        {isOutOfStock ? 'Stok Kosong' : `${availQty} pcs`})
                       </button>
                     );
                   })}
                 </div>
+                {blockStockWarnings[block.id] && (
+                  <div
+                    role="alert"
+                    className="rounded-xl px-3 py-2 border text-[11px] font-extrabold mt-1"
+                    style={{
+                      backgroundColor: PALETTE.roseSoft,
+                      borderColor: PALETTE.rose,
+                      color: PALETTE.rose,
+                    }}
+                  >
+                    {blockStockWarnings[block.id]}
+                  </div>
+                )}
                 {metrics.matchedProduct && (
                   <span
                     className="text-[11px] font-semibold"
@@ -1835,24 +2111,23 @@ export default function OrderScreen({
                                     dtfItem.code,
                                     'CUSTOM'
                                   ),
-                                  printSizeLabel: dtfItem.label || dtfItem.code,
+                                  printSizeLabel: dtfItem.label,
                                   unitPrice: nextPrice,
-                                  customPrice:
-                                    nextPrice > 0 ? nextPrice : undefined,
+                                  customPrice: nextPrice,
                                 });
                               }}
                               className="px-2.5 py-1 rounded-[9px] border text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0"
                               style={{
                                 backgroundColor: active
-                                  ? PALETTE.pinkSoft
+                                  ? PALETTE.pink
                                   : PALETTE.surface,
                                 borderColor: active
                                   ? PALETTE.pink
                                   : PALETTE.border,
-                                color: active ? PALETTE.pinkDark : PALETTE.ink,
+                                color: active ? PALETTE.white : PALETTE.ink,
                               }}
                             >
-                              {dtfItem.label || dtfItem.code}
+                              {dtfItem.label} ({formatRupiah(nextPrice)})
                             </button>
                           );
                         })}
@@ -1862,30 +2137,33 @@ export default function OrderScreen({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <label className="flex flex-col gap-1">
                         <span
-                          className="text-xs font-bold"
+                          className="text-[11px] font-bold"
                           style={{ color: PALETTE.muted }}
                         >
-                          Harga DTF / Pc (Rp)
+                          Tarif DTF / Pc (Rp)
                         </span>
                         <input
                           type="text"
                           inputMode="numeric"
                           value={
-                            side.customPrice && side.customPrice > 0
+                            typeof side.customPrice === 'number' &&
+                            side.customPrice > 0
                               ? String(side.customPrice)
-                              : ''
+                              : side.unitPrice > 0
+                                ? String(side.unitPrice)
+                                : ''
                           }
                           onChange={(e) => {
                             const num = Number(
                               e.target.value.replace(/[^\d]/g, '')
                             );
                             handleUpdateDtfSide(block.id, side.id, {
-                              customPrice: num > 0 ? num : undefined,
                               unitPrice: num > 0 ? num : 0,
+                              customPrice: num > 0 ? num : undefined,
                             });
                           }}
                           placeholder="0"
-                          className="w-full px-3 py-2 rounded-xl border text-xs outline-none"
+                          className="w-full px-3 py-1.5 rounded-lg border text-xs outline-none"
                           style={{
                             backgroundColor: PALETTE.surface,
                             borderColor: PALETTE.border,
@@ -1896,10 +2174,10 @@ export default function OrderScreen({
 
                       <label className="flex flex-col gap-1">
                         <span
-                          className="text-xs font-bold"
+                          className="text-[11px] font-bold"
                           style={{ color: PALETTE.muted }}
                         >
-                          Catatan Sisi Sablon
+                          Catatan Sisi DTF
                         </span>
                         <input
                           type="text"
@@ -1909,8 +2187,8 @@ export default function OrderScreen({
                               sideNotes: e.target.value,
                             })
                           }
-                          placeholder="Ukuran cm / warna tinta / detail"
-                          className="w-full px-3 py-2 rounded-xl border text-xs outline-none"
+                          placeholder="Ukuran cm / detail sablon..."
+                          className="w-full px-3 py-1.5 rounded-lg border text-xs outline-none"
                           style={{
                             backgroundColor: PALETTE.surface,
                             borderColor: PALETTE.border,
@@ -1923,21 +2201,18 @@ export default function OrderScreen({
                 ))}
               </div>
 
-              <div
-                className="flex items-center justify-between rounded-[11px] p-2.5 border"
-                style={{
-                  backgroundColor: PALETTE.white,
-                  borderColor: PALETTE.navyBorder,
-                }}
-              >
-                <span className="text-xs" style={{ color: PALETTE.muted }}>
-                  @{formatRupiah(metrics.unitPricePerPc)}/pc
+              <div className="flex items-center justify-between pt-1 border-t border-slate-200/80">
+                <span
+                  className="text-xs font-bold"
+                  style={{ color: PALETTE.navyMuted }}
+                >
+                  Subtotal Blok #{idx + 1}
                 </span>
                 <span
-                  className="text-[13px] font-extrabold"
+                  className="text-sm font-extrabold"
                   style={{ color: PALETTE.navy }}
                 >
-                  Subtotal Blok: {formatRupiah(metrics.subtotal)}
+                  {formatRupiah(metrics.subtotal)}
                 </span>
               </div>
             </div>
@@ -1953,51 +2228,44 @@ export default function OrderScreen({
           borderColor: PALETTE.pinkBorder,
         }}
       >
-        <div className="flex items-center gap-2">
-          <span
-            className="text-[11px] font-extrabold px-2 py-0.5 rounded-full text-white"
-            style={{ backgroundColor: PALETTE.pink }}
-          >
-            03
-          </span>
-          <span
-            className="text-[15px] font-extrabold"
-            style={{ color: PALETTE.ink }}
-          >
-            Mockup Desain
-          </span>
-        </div>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span
+              className="text-[11px] font-extrabold px-2 py-0.5 rounded-full text-white"
+              style={{ backgroundColor: PALETTE.pink }}
+            >
+              03
+            </span>
+            <span
+              className="text-[15px] font-extrabold"
+              style={{ color: PALETTE.ink }}
+            >
+              Mockup Desain
+            </span>
+          </div>
 
-        <p className="text-[11px]" style={{ color: PALETTE.muted }}>
-          Upload file gambar mockup dari perangkat atau tempel tautan gambar/drive.
-        </p>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handlePickMockup}
-            className="flex-1 py-2.5 px-3.5 rounded-xl border text-xs font-bold cursor-pointer"
-            style={{
-              backgroundColor: PALETTE.pinkSoft,
-              borderColor: PALETTE.pinkBorder,
-              color: PALETTE.pinkDark,
-            }}
-          >
-            Pilih Gambar Mockup
-          </button>
-
-          <button
-            type="button"
-            onClick={handleApplyManualMockup}
-            className="py-2.5 px-3.5 rounded-xl border text-xs font-bold cursor-pointer shrink-0"
-            style={{
-              backgroundColor: PALETTE.navySoft,
-              borderColor: PALETTE.navyBorder,
-              color: PALETTE.navy,
-            }}
-          >
-            Pakai Link
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handlePickMockup}
+              className="px-3 py-1.5 rounded-[10px] text-xs font-extrabold text-white cursor-pointer"
+              style={{ backgroundColor: PALETTE.pink }}
+            >
+              Pilih Gambar
+            </button>
+            <button
+              type="button"
+              onClick={handleApplyManualMockup}
+              className="px-3 py-1.5 rounded-[10px] border text-xs font-bold cursor-pointer"
+              style={{
+                backgroundColor: PALETTE.pinkSoft,
+                borderColor: PALETTE.pinkBorder,
+                color: PALETTE.pinkDark,
+              }}
+            >
+              Pakai Link
+            </button>
+          </div>
         </div>
 
         <label className="flex flex-col gap-1">
