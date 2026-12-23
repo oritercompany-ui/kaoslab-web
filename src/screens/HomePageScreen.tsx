@@ -215,7 +215,7 @@ function getStockQtyForItem(
   ) {
     const sq = anyItem.sizeQuantities as Record<string, unknown>;
     const v = Number(sq[size]);
-    if (Number.isFinite(v)) return Math.max(0, Math.floor(v));
+    return Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0;
   }
 
   if (size && anyItem.sizes && typeof anyItem.sizes === 'object') {
@@ -227,30 +227,36 @@ function getStockQtyForItem(
     if (entry && typeof entry === 'object') {
       const eObj = entry as Record<string, unknown>;
       const q = Number(eObj.qty ?? eObj.stock ?? eObj.quantity ?? 0);
-      if (Number.isFinite(q)) return Math.max(0, Math.floor(q));
+      return Number.isFinite(q) ? Math.max(0, Math.floor(q)) : 0;
     }
+    return 0;
   }
 
-  if (
-    size &&
-    typeof anyItem.size === 'string' &&
-    anyItem.size.toUpperCase() === size
-  ) {
-    const q = Number(anyItem.qty ?? anyItem.stock ?? anyItem.quantity ?? 0);
-    if (Number.isFinite(q)) return Math.max(0, Math.floor(q));
+  const rawItemSize = String(
+    anyItem.size ?? anyItem.sizeCode ?? anyItem.size_code ?? ''
+  )
+    .trim()
+    .toUpperCase();
+
+  if (size && rawItemSize) {
+    if (rawItemSize !== size) return 0;
+    const q = Number(
+      anyItem.quantity ?? anyItem.qty ?? anyItem.stock ?? anyItem.qtyOnHand ?? 0
+    );
+    return Number.isFinite(q) ? Math.max(0, Math.floor(q)) : 0;
   }
 
   if (
     sleeve &&
     typeof anyItem.sleeve === 'string' &&
-    anyItem.sleeve === sleeve
+    anyItem.sleeve &&
+    anyItem.sleeve !== sleeve
   ) {
-    const q = Number(anyItem.qty ?? anyItem.stock ?? anyItem.quantity ?? 0);
-    if (Number.isFinite(q)) return Math.max(0, Math.floor(q));
+    return 0;
   }
 
   const fallbackQty = Number(
-    anyItem.qty ?? anyItem.stock ?? anyItem.quantity ?? anyItem.totalQty ?? 0
+    anyItem.quantity ?? anyItem.qty ?? anyItem.stock ?? anyItem.totalQty ?? 0
   );
   return Number.isFinite(fallbackQty) ? Math.max(0, Math.floor(fallbackQty)) : 0;
 }
@@ -753,7 +759,7 @@ export default function HomePageScreen({
     };
   }, [stocks]);
 
-  const getAvailableStockForBlockSize = useCallback(
+    const getAvailableStockForBlockSize = useCallback(
     (block: ShirtOrderBlock, size: SizeCode): number | null => {
       if (!Array.isArray(stocks) || stocks.length === 0) return null;
       const prodKey = (block.productName || '').trim().toLowerCase();
