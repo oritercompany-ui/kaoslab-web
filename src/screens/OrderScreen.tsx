@@ -996,7 +996,7 @@ export default function OrderScreen({
     []
   );
 
-  const handleSelectMasterProduct = useCallback(
+    const handleSelectMasterProduct = useCallback(
     (blockId: string, prod: Product) => {
       const availQty = getProductAvailableStock(prod.id, prod.name);
       if (availQty <= 0) {
@@ -1013,13 +1013,31 @@ export default function OrderScreen({
         return next;
       });
 
-      const firstReadyStock = stocks.find(
-        (st) =>
-          (st.productId === prod.id ||
-            st.productName.trim().toLowerCase() ===
-              prod.name.trim().toLowerCase()) &&
-          (Number(st.quantity) || 0) > 0
-      );
+      const matchedItem = stocks.find((st) => {
+        const r = st as unknown as Record<string, unknown>;
+        return (
+          st.productId === prod.id ||
+          String(st.productName ?? r.skuLabel ?? '')
+            .trim()
+            .toLowerCase() === prod.name.trim().toLowerCase()
+        );
+      });
+      const itemPrice = matchedItem
+        ? Number(
+            (matchedItem as unknown as Record<string, unknown>).unitPrice ?? 0
+          ) || 0
+        : 0;
+
+      const firstReadyStock =
+        matchedItem && (Number(matchedItem.quantity) || 0) > 0
+          ? matchedItem
+          : stocks.find(
+              (st) =>
+                (st.productId === prod.id ||
+                  st.productName.trim().toLowerCase() ===
+                    prod.name.trim().toLowerCase()) &&
+                (Number(st.quantity) || 0) > 0
+            );
 
       const modelLabel = getProductModelLabel(prod);
       updateShirtBlock(blockId, (blk) => {
@@ -1059,7 +1077,7 @@ export default function OrderScreen({
               ? blk.color
               : firstReadyStock?.color || blk.color || '',
           sizeQuantities: nextSizeQuantities,
-          customShirtPrice: prod.retailPrice,
+          customShirtPrice: itemPrice > 0 ? itemPrice : prod.retailPrice,
         };
       });
     },
