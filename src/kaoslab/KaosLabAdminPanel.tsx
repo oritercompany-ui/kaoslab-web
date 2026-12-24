@@ -155,6 +155,9 @@ export default function KaosLabAdminPanel({
     readLocalPricingConfig(pricingConfig)
   );
 
+  const [statusMessage, setStatusMessage] = useState<string>('');
+  const [isSaving, setIsSaving] = useState<boolean>(false);
+
   const latestProductsRef = useRef<Product[]>(localProducts);
   const latestConfigRef = useRef<PricingConfig>(localConfig);
 
@@ -312,7 +315,7 @@ export default function KaosLabAdminPanel({
   }, [localConfig.sizeSurcharges, selectedSurchargeSize]);
 
   const updateProductById = useCallback(
-    (productId: string, updater: (p: Product) => Product) => {
+    async (productId: string, updater: (p: Product) => Product) => {
       const currentList = latestProductsRef.current;
       const target = currentList.find((p) => p.id === productId);
       if (!target) return;
@@ -327,7 +330,18 @@ export default function KaosLabAdminPanel({
         p.id === productId ? updatedItem : p
       );
       commitProducts(nextList);
-      void syncProductToSupabase(updatedItem, syncOpts);
+
+      setIsSaving(true);
+      try {
+        await syncProductToSupabase(updatedItem, syncOpts);
+        setStatusMessage(`Tersimpan ke lokal & cloud: ${updatedItem.name}`);
+      } catch {
+        setStatusMessage(
+          `Tersimpan di lokal (${updatedItem.name}), sinkron cloud tertunda.`
+        );
+      } finally {
+        setIsSaving(false);
+      }
     },
     [commitProducts, syncOpts]
   );
@@ -361,7 +375,7 @@ export default function KaosLabAdminPanel({
     setRetailInput(String(nextRetail));
     setWholesaleInput(String(nextWholesale));
 
-    updateProductById(selectedProduct.id, (p) => ({
+    void updateProductById(selectedProduct.id, (p) => ({
       ...p,
       name: nextName,
       category: nextCategory,
@@ -406,7 +420,7 @@ export default function KaosLabAdminPanel({
         return;
       }
 
-      updateProductById(selectedProduct.id, (p) => ({
+      void updateProductById(selectedProduct.id, (p) => ({
         ...p,
         availableSizes: ALL_SIZES.filter((s) => nextSizes.includes(s)),
       }));
@@ -428,7 +442,7 @@ export default function KaosLabAdminPanel({
         return;
       }
 
-      updateProductById(selectedProduct.id, (p) => ({
+      void updateProductById(selectedProduct.id, (p) => ({
         ...p,
         colors: nextColors,
       }));
@@ -438,7 +452,7 @@ export default function KaosLabAdminPanel({
 
   const handleToggleProductActive = useCallback(
     (productId: string) => {
-      updateProductById(productId, (p) => ({
+      void updateProductById(productId, (p) => ({
         ...p,
         isActive: !p.isActive,
       }));
@@ -460,7 +474,19 @@ export default function KaosLabAdminPanel({
 
       const remaining = currentList.filter((p) => p.id !== product.id);
       commitProducts(remaining);
-      void deleteProductFromSupabase(product.id, syncOpts);
+      setIsSaving(true);
+      void deleteProductFromSupabase(product.id, syncOpts)
+        .then(() => {
+          setStatusMessage(`Produk "${product.name}" dihapus.`);
+        })
+        .catch(() => {
+          setStatusMessage(
+            `Produk "${product.name}" dihapus di lokal; hapus cloud tertunda.`
+          );
+        })
+        .finally(() => {
+          setIsSaving(false);
+        });
       if (selectedProductId === product.id && remaining[0]) {
         setSelectedProductId(remaining[0].id);
       }
@@ -468,7 +494,7 @@ export default function KaosLabAdminPanel({
     [commitProducts, selectedProductId, syncOpts]
   );
 
-  const handleAddProduct = useCallback(() => {
+  const handleAddProduct = useCallback(async () => {
     const cleanName = newProdName.trim();
     if (!cleanName) {
       window.alert('Validasi: Nama produk kaos wajib diisi.');
@@ -498,9 +524,21 @@ export default function KaosLabAdminPanel({
 
     const nextList = [created, ...latestProductsRef.current];
     commitProducts(nextList);
-    void syncProductToSupabase(created, syncOpts);
     setSelectedProductId(id);
     setNewProdName('');
+
+    setIsSaving(true);
+    try {
+      await syncProductToSupabase(created, syncOpts);
+      setStatusMessage(`Produk "${created.name}" tersimpan ke lokal & cloud.`);
+    } catch {
+      setStatusMessage(
+        `Produk "${created.name}" tersimpan di lokal; sinkron cloud tertunda.`
+      );
+    } finally {
+      setIsSaving(false);
+    }
+
     window.alert(`Produk Ditambahkan: ${created.name} aktif di katalog.`);
   }, [
     newProdName,
@@ -513,7 +551,7 @@ export default function KaosLabAdminPanel({
     syncOpts,
   ]);
 
-  const handleSaveWholesaleMinQty = useCallback(() => {
+  const handleSaveWholesaleMinQty = useCallback(async () => {
     const currentCfg = latestConfigRef.current;
     const nextMin = Math.max(
       1,
@@ -525,11 +563,22 @@ export default function KaosLabAdminPanel({
     };
     setMinQtyInput(String(nextMin));
     commitPricingConfig(nextConfig);
-    void syncPricingConfigToSupabase(nextConfig, syncOpts);
+
+    setIsSaving(true);
+    try {
+      await syncPricingConfigToSupabase(nextConfig, syncOpts);
+      setStatusMessage(`Batas minimal grosir (${nextMin} pcs) tersimpan.`);
+    } catch {
+      setStatusMessage(
+        `Batas minimal grosir (${nextMin} pcs) tersimpan di lokal.`
+      );
+    } finally {
+      setIsSaving(false);
+    }
     window.alert(`Tersimpan: Batas minimal grosir diubah ke ${nextMin} pcs.`);
   }, [minQtyInput, commitPricingConfig, syncOpts]);
 
-  const handleSaveSizeSurcharge = useCallback(() => {
+  const handleSaveSizeSurcharge = useCallback(async () => {
     const currentCfg = latestConfigRef.current;
     const nextFee = Math.max(
       0,
@@ -547,7 +596,20 @@ export default function KaosLabAdminPanel({
     };
     setSurchargeInput(String(nextFee));
     commitPricingConfig(nextConfig);
-    void syncPricingConfigToSupabase(nextConfig, syncOpts);
+
+    setIsSaving(true);
+    try {
+      await syncPricingConfigToSupabase(nextConfig, syncOpts);
+      setStatusMessage(
+        `Surcharge size ${selectedSurchargeSize} (${formatRupiah(nextFee)}) tersimpan.`
+      );
+    } catch {
+      setStatusMessage(
+        `Surcharge size ${selectedSurchargeSize} tersimpan di lokal.`
+      );
+    } finally {
+      setIsSaving(false);
+    }
     window.alert(
       `Tersimpan: Biaya tambahan size ${selectedSurchargeSize} diubah ke ${formatRupiah(nextFee)}.`
     );
@@ -574,17 +636,32 @@ export default function KaosLabAdminPanel({
         borderColor: PND_ADMIN.border,
       }}
     >
-      <div>
-        <h2
-          className="text-sm sm:text-base font-extrabold"
-          style={{ color: PND_ADMIN.navy }}
-        >
-          Produk &amp; Harga
-        </h2>
-        <p className="text-xs mt-0.5" style={{ color: '#475569' }}>
-          Harga eceran/grosir, batas grosir ({localConfig.wholesaleMinQty}{' '}
-          pcs), dan surcharge ukuran.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2
+            className="text-sm sm:text-base font-extrabold"
+            style={{ color: PND_ADMIN.navy }}
+          >
+            Produk &amp; Harga
+          </h2>
+          <p className="text-xs mt-0.5" style={{ color: '#475569' }}>
+            Harga eceran/grosir, batas grosir ({localConfig.wholesaleMinQty}{' '}
+            pcs), dan surcharge ukuran.
+          </p>
+        </div>
+
+        {(isSaving || statusMessage) && (
+          <span
+            className="text-[11px] font-bold px-2.5 py-1 rounded-full border"
+            style={{
+              backgroundColor: PND_ADMIN.navySoft,
+              borderColor: PND_ADMIN.border,
+              color: PND_ADMIN.navy,
+            }}
+          >
+            {isSaving ? 'Menyimpan...' : statusMessage}
+          </span>
+        )}
       </div>
 
       <div className="flex flex-col gap-1.5">
@@ -844,7 +921,7 @@ export default function KaosLabAdminPanel({
             />
             <button
               type="button"
-              onClick={handleSaveWholesaleMinQty}
+              onClick={() => void handleSaveWholesaleMinQty()}
               className="px-3.5 py-2.5 rounded-xl text-xs font-extrabold border shrink-0 cursor-pointer"
               style={{
                 backgroundColor: PND_ADMIN.navySoft,
@@ -912,7 +989,7 @@ export default function KaosLabAdminPanel({
             />
             <button
               type="button"
-              onClick={handleSaveSizeSurcharge}
+              onClick={() => void handleSaveSizeSurcharge()}
               className="px-3.5 py-2.5 rounded-xl text-xs font-extrabold border shrink-0 cursor-pointer"
               style={{
                 backgroundColor: PND_ADMIN.navySoft,
@@ -1080,11 +1157,12 @@ export default function KaosLabAdminPanel({
 
           <button
             type="button"
-            onClick={handleAddProduct}
-            className="flex-1 min-w-[140px] py-2.5 px-4 rounded-xl text-xs sm:text-sm font-extrabold text-white cursor-pointer"
+            disabled={isSaving}
+            onClick={() => void handleAddProduct()}
+            className="flex-1 min-w-[140px] py-2.5 px-4 rounded-xl text-xs sm:text-sm font-extrabold text-white cursor-pointer disabled:opacity-60"
             style={{ backgroundColor: PND_ADMIN.pink }}
           >
-            + Tambah Produk
+            {isSaving ? 'Menyimpan...' : '+ Tambah Produk'}
           </button>
         </div>
       </div>
