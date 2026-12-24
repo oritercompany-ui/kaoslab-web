@@ -111,6 +111,9 @@ export async function syncProductToSupabase(
 ): Promise<boolean> {
   const { baseUrl, anonKey } = resolveEndpoint(options);
   if (!baseUrl) return false;
+  if (!anonKey) {
+    throw new Error('Supabase anon key belum dikonfigurasi.');
+  }
 
   const payload = {
     id: product.id,
@@ -131,19 +134,21 @@ export async function syncProductToSupabase(
     updated_at: product.updatedAt || new Date().toISOString(),
   };
 
-  try {
-    const res = await fetch(
-      `${baseUrl}/rest/v1/kaoslab_products?on_conflict=id`,
-      {
-        method: 'POST',
-        headers: getHeaders(anonKey),
-        body: JSON.stringify(payload),
-      }
+  const res = await fetch(
+    `${baseUrl}/rest/v1/kaoslab_products?on_conflict=id`,
+    {
+      method: 'POST',
+      headers: getHeaders(anonKey),
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(
+      `Gagal sinkron produk ke Supabase (${res.status}): ${errText}`
     );
-    return res.ok;
-  } catch {
-    return false;
   }
+  return true;
 }
 
 export async function deleteProductFromSupabase(
@@ -152,19 +157,24 @@ export async function deleteProductFromSupabase(
 ): Promise<boolean> {
   const { baseUrl, anonKey } = resolveEndpoint(options);
   if (!baseUrl || !productId) return false;
-
-  try {
-    const res = await fetch(
-      `${baseUrl}/rest/v1/kaoslab_products?id=eq.${encodeURIComponent(productId)}`,
-      {
-        method: 'DELETE',
-        headers: getHeaders(anonKey),
-      }
-    );
-    return res.ok;
-  } catch {
-    return false;
+  if (!anonKey) {
+    throw new Error('Supabase anon key belum dikonfigurasi.');
   }
+
+  const res = await fetch(
+    `${baseUrl}/rest/v1/kaoslab_products?id=eq.${encodeURIComponent(productId)}`,
+    {
+      method: 'DELETE',
+      headers: getHeaders(anonKey),
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(
+      `Gagal hapus produk di Supabase (${res.status}): ${errText}`
+    );
+  }
+  return true;
 }
 
 export async function syncPricingConfigToSupabase(
@@ -173,6 +183,9 @@ export async function syncPricingConfigToSupabase(
 ): Promise<boolean> {
   const { baseUrl, anonKey } = resolveEndpoint(options);
   if (!baseUrl) return false;
+  if (!anonKey) {
+    throw new Error('Supabase anon key belum dikonfigurasi.');
+  }
 
   const payload = {
     id: 'default',
@@ -183,19 +196,21 @@ export async function syncPricingConfigToSupabase(
     updated_at: new Date().toISOString(),
   };
 
-  try {
-    const res = await fetch(
-      `${baseUrl}/rest/v1/kaoslab_pricing_config?on_conflict=id`,
-      {
-        method: 'POST',
-        headers: getHeaders(anonKey),
-        body: JSON.stringify(payload),
-      }
+  const res = await fetch(
+    `${baseUrl}/rest/v1/kaoslab_pricing_config?on_conflict=id`,
+    {
+      method: 'POST',
+      headers: getHeaders(anonKey),
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(
+      `Gagal sinkron konfigurasi harga ke Supabase (${res.status}): ${errText}`
     );
-    return res.ok;
-  } catch {
-    return false;
   }
+  return true;
 }
 
 export async function pullPricingDataFromSupabase(
@@ -283,6 +298,9 @@ export async function syncDtfPriceToSupabase(
 ): Promise<boolean> {
   const { baseUrl, anonKey } = resolveEndpoint(options);
   if (!baseUrl) return false;
+  if (!anonKey) {
+    throw new Error('Supabase anon key belum dikonfigurasi.');
+  }
 
   const raw = item as unknown as Record<string, unknown>;
   const payload = {
@@ -298,19 +316,21 @@ export async function syncDtfPriceToSupabase(
     updated_at: item.updatedAt || new Date().toISOString(),
   };
 
-  try {
-    const res = await fetch(
-      `${baseUrl}/rest/v1/kaoslab_dtf_prices?on_conflict=id`,
-      {
-        method: 'POST',
-        headers: getHeaders(anonKey),
-        body: JSON.stringify(payload),
-      }
+  const res = await fetch(
+    `${baseUrl}/rest/v1/kaoslab_dtf_prices?on_conflict=id`,
+    {
+      method: 'POST',
+      headers: getHeaders(anonKey),
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(
+      `Gagal sinkron tarif DTF ke Supabase (${res.status}): ${errText}`
     );
-    return res.ok;
-  } catch {
-    return false;
   }
+  return true;
 }
 
 export async function syncVendorToSupabase(
@@ -319,6 +339,9 @@ export async function syncVendorToSupabase(
 ): Promise<boolean> {
   const { baseUrl, anonKey } = resolveEndpoint(options);
   if (!baseUrl) return false;
+  if (!anonKey) {
+    throw new Error('Supabase anon key belum dikonfigurasi.');
+  }
 
   const raw = vendor as unknown as Record<string, unknown>;
   const payload = {
@@ -342,19 +365,21 @@ export async function syncVendorToSupabase(
     updated_at: new Date().toISOString(),
   };
 
-  try {
-    const res = await fetch(
-      `${baseUrl}/rest/v1/kaoslab_vendors?on_conflict=id`,
-      {
-        method: 'POST',
-        headers: getHeaders(anonKey),
-        body: JSON.stringify(payload),
-      }
+  const res = await fetch(
+    `${baseUrl}/rest/v1/kaoslab_vendors?on_conflict=id`,
+    {
+      method: 'POST',
+      headers: getHeaders(anonKey),
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(
+      `Gagal sinkron vendor ke Supabase (${res.status}): ${errText}`
     );
-    return res.ok;
-  } catch {
-    return false;
   }
+  return true;
 }
 
 export async function pullDtfVendorDataFromSupabase(
@@ -447,6 +472,9 @@ export async function syncStockItemToSupabase(
 ): Promise<boolean> {
   const { baseUrl, anonKey } = resolveEndpoint(options);
   if (!baseUrl) return false;
+  if (!anonKey) {
+    throw new Error('Supabase anon key belum dikonfigurasi.');
+  }
 
   const raw = stock as unknown as Record<string, unknown>;
   const rawProductId = raw.productId ?? raw.product_id;
@@ -515,19 +543,21 @@ export async function syncStockItemToSupabase(
     updated_at: new Date().toISOString(),
   };
 
-  try {
-    const res = await fetch(
-      `${baseUrl}/rest/v1/kaoslab_stocks?on_conflict=id`,
-      {
-        method: 'POST',
-        headers: getHeaders(anonKey),
-        body: JSON.stringify(payload),
-      }
+  const res = await fetch(
+    `${baseUrl}/rest/v1/kaoslab_stocks?on_conflict=id`,
+    {
+      method: 'POST',
+      headers: getHeaders(anonKey),
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(
+      `Gagal sinkron stok ke Supabase (${res.status}): ${errText}`
     );
-    return res.ok;
-  } catch {
-    return false;
   }
+  return true;
 }
 
 export async function deleteStockItemFromSupabase(
@@ -536,19 +566,24 @@ export async function deleteStockItemFromSupabase(
 ): Promise<boolean> {
   const { baseUrl, anonKey } = resolveEndpoint(options);
   if (!baseUrl || !stockId) return false;
-
-  try {
-    const res = await fetch(
-      `${baseUrl}/rest/v1/kaoslab_stocks?id=eq.${encodeURIComponent(stockId)}`,
-      {
-        method: 'DELETE',
-        headers: getHeaders(anonKey),
-      }
-    );
-    return res.ok;
-  } catch {
-    return false;
+  if (!anonKey) {
+    throw new Error('Supabase anon key belum dikonfigurasi.');
   }
+
+  const res = await fetch(
+    `${baseUrl}/rest/v1/kaoslab_stocks?id=eq.${encodeURIComponent(stockId)}`,
+    {
+      method: 'DELETE',
+      headers: getHeaders(anonKey),
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(
+      `Gagal hapus stok di Supabase (${res.status}): ${errText}`
+    );
+  }
+  return true;
 }
 
 export async function syncStockPurchaseToSupabase(
@@ -557,6 +592,9 @@ export async function syncStockPurchaseToSupabase(
 ): Promise<boolean> {
   const { baseUrl, anonKey } = resolveEndpoint(options);
   if (!baseUrl) return false;
+  if (!anonKey) {
+    throw new Error('Supabase anon key belum dikonfigurasi.');
+  }
 
   const cleanProductId =
     typeof purchase.productId === 'string' &&
@@ -583,19 +621,21 @@ export async function syncStockPurchaseToSupabase(
     created_by: purchase.createdBy ?? options.operatorName ?? 'Admin KaosLab',
   };
 
-  try {
-    const res = await fetch(
-      `${baseUrl}/rest/v1/kaoslab_stock_purchases?on_conflict=id`,
-      {
-        method: 'POST',
-        headers: getHeaders(anonKey),
-        body: JSON.stringify(payload),
-      }
+  const res = await fetch(
+    `${baseUrl}/rest/v1/kaoslab_stock_purchases?on_conflict=id`,
+    {
+      method: 'POST',
+      headers: getHeaders(anonKey),
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(
+      `Gagal sinkron pembelian stok ke Supabase (${res.status}): ${errText}`
     );
-    return res.ok;
-  } catch {
-    return false;
   }
+  return true;
 }
 
 export async function pullStockDataFromSupabase(
