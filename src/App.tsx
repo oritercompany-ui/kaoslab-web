@@ -77,6 +77,8 @@ const SPLASH_DURATION_MS = 1100;
 const AUTH_SESSION_STORAGE_KEY = '@kaoslab:auth_session_v1';
 const DELETED_ACCOUNTS_STORAGE_KEY = '@kaoslab:deleted_account_ids_v1';
 const DELETED_ORDERS_STORAGE_KEY = '@kaoslab:deleted_order_ids_v1';
+const DELETED_PRODUCTS_STORAGE_KEY = '@kaoslab:deleted_product_ids_v1';
+const DELETED_PRODUCTS_ALT_KEY = 'kaoslab_deleted_product_ids_v1';
 const STOCK_ENTRIES_STORAGE_KEY = 'kaoslab_stock_entries_v2';
 const PRODUCTS_LOCAL_KEY = 'kaoslab_products_v1';
 const PRICING_CONFIG_LOCAL_KEY = 'kaoslab_pricing_config_v1';
@@ -152,6 +154,31 @@ function writeIdSetToLocalStorage(key: string, ids: Set<string>): void {
   }
 }
 
+function readMergedDeletedProductIds(): Set<string> {
+  const merged = new Set<string>();
+  for (const id of readIdSetFromLocalStorage(DELETED_PRODUCTS_STORAGE_KEY)) {
+    merged.add(id);
+  }
+  for (const id of readIdSetFromLocalStorage(DELETED_PRODUCTS_ALT_KEY)) {
+    merged.add(id);
+  }
+  return merged;
+}
+
+function writeDeletedProductIdsEverywhere(ids: Set<string>): void {
+  writeIdSetToLocalStorage(DELETED_PRODUCTS_STORAGE_KEY, ids);
+  writeIdSetToLocalStorage(DELETED_PRODUCTS_ALT_KEY, ids);
+}
+
+function filterProductsByDeleted(
+  items: Product[],
+  deletedIds: Set<string>
+): Product[] {
+  if (!Array.isArray(items)) return [];
+  if (deletedIds.size === 0) return items;
+  return items.filter((p) => !deletedIds.has(p.id));
+}
+
 function readStocksFromLocalStorage(): StockItem[] {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
@@ -215,21 +242,22 @@ function normalizePricingConfig(
   };
 }
 
-function readProductsFromLocalStorage(): Product[] {
+function readProductsFromLocalStorage(deletedIds?: Set<string>): Product[] {
+  const deletedSet = deletedIds ?? readMergedDeletedProductIds();
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       const raw = window.localStorage.getItem(PRODUCTS_LOCAL_KEY);
       if (raw !== null) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed as Product[];
+        if (Array.isArray(parsed)) {
+          return filterProductsByDeleted(parsed as Product[], deletedSet);
         }
       }
     }
   } catch {
     // Abaikan error baca produk lokal
   }
-  return DEFAULT_PRODUCTS;
+  return filterProductsByDeleted(DEFAULT_PRODUCTS, deletedSet);
 }
 
 function writeProductsToLocalStorage(items: Product[]): void {
@@ -357,7 +385,9 @@ interface KaosLabShellProps {
   isOwner: boolean;
   operatorName: string;
   products: Product[];
-  setProducts: React.Dispatch<React.SetStateAction<Product[]>>;
+  onChangeProducts: (
+    next: Product[] | ((prev: Product[]) => Product[])
+  ) => void;
   dtfPrices: DtfPriceItem[];
   setDtfPrices: React.Dispatch<React.SetStateAction<DtfPriceItem[]>>;
   vendors: Vendor[];
@@ -402,7 +432,7 @@ function KaosLabShell({
   isOwner,
   operatorName,
   products,
-  setProducts,
+  onChangeProducts,
   dtfPrices,
   setDtfPrices,
   vendors,
@@ -970,7 +1000,7 @@ function KaosLabShell({
               <KaosLabAdminPanel
                 key="admin-page-pricing"
                 products={products}
-                onChangeProducts={setProducts}
+                onChangeProducts={onChangeProducts}
                 pricingConfig={pricingConfig}
                 onChangePricingConfig={setPricingConfig}
                 operatorName={operatorName}
@@ -1042,8 +1072,12 @@ export default function App() {
     DEFAULT_OWNER_ACCOUNTS
   );
 
+  const deletedProductIdsRef = useRef<Set<string>>(
+    readMergedDeletedProductIds()
+  );
+
   const [products, setProducts] = useState<Product[]>(() =>
-    readProductsFromLocalStorage()
+    readProductsFromLocalStorage(deletedProductIdsRef.current)
   );
   const [dtfPrices, setDtfPrices] = useState<DtfPriceItem[]>(() =>
     readDtfPricesFromLocalStorage()
@@ -1134,8 +1168,48 @@ export default function App() {
     priceLogs,
   };
 
+  const handleChangeProducts = useCallback(
+    (nextOrUpdater: Product[] | ((prev: Product[]) => Product[])) => {
+      const syncedDeleted = readMergedDeletedProductIds();
+      for (const id of syncedDeleted) {
+        deletedProductIdsRef.current.add(id);
+      }
+
+      setProducts((prev) => {
+        const rawNext =
+          typeof nextOrUpdater === 'function'
+            ? nextOrUpdater(prev)
+            : nextOrUpdater;
+
+        const nextIds = new Set(rawNext.map((item) => item.id));
+        for (const oldItem of prev) {
+          if (!nextIds.has(oldItem.id)) {
+            deletedProductIdsRef.current.add(oldItem.id);
+          }
+        }
+        for (const addedItem of rawNext) {
+          deletedProductIdsRef.current.delete(addedItem.id);
+        }
+
+        writeDeletedProductIdsEverywhere(deletedProductIdsRef.current);
+
+        const cleaned = filterProductsByDeleted(
+          rawNext,
+          deletedProductIdsRef.current
+        );
+        writeProductsToLocalStorage(cleaned);
+        return cleaned;
+      });
+    },
+    []
+  );
+
   useEffect(() => {
-    writeProductsToLocalStorage(products);
+    const cleaned = filterProductsByDeleted(
+      products,
+      deletedProductIdsRef.current
+    );
+    writeProductsToLocalStorage(cleaned);
   }, [products]);
 
   useEffect(() => {
@@ -1192,6 +1266,12 @@ export default function App() {
         ]);
         if (!mounted) return;
 
+        const mergedDeletedProducts = readMergedDeletedProductIds();
+        for (const id of mergedDeletedProducts) {
+          deletedProductIdsRef.current.add(id);
+        }
+        writeDeletedProductIdsEverywhere(deletedProductIdsRef.current);
+
         if (rawSession) {
           try {
             const parsedSession = JSON.parse(rawSession) as AuthSession;
@@ -1226,10 +1306,20 @@ export default function App() {
           setDebtsReceivables(saved.debtsReceivables);
         }
 
-        const localProducts = readProductsFromLocalStorage();
-        if (Array.isArray(saved.products) && saved.products.length > 0) {
-          setProducts(saved.products);
-          writeProductsToLocalStorage(saved.products);
+        const localProducts = readProductsFromLocalStorage(
+          deletedProductIdsRef.current
+        );
+        if (Array.isArray(saved.products)) {
+          const filteredSavedProducts = filterProductsByDeleted(
+            saved.products,
+            deletedProductIdsRef.current
+          );
+          if (filteredSavedProducts.length > 0 || localProducts.length === 0) {
+            setProducts(filteredSavedProducts);
+            writeProductsToLocalStorage(filteredSavedProducts);
+          } else {
+            setProducts(localProducts);
+          }
         } else if (localProducts.length > 0) {
           setProducts(localProducts);
         }
@@ -1324,6 +1414,12 @@ export default function App() {
   const applyRemoteSnapshot = useCallback(
     (snapshot: KaosLabLanSnapshot, actor?: string) => {
       withRemoteGuard(() => {
+        const syncedDeleted = readMergedDeletedProductIds();
+        for (const id of syncedDeleted) {
+          deletedProductIdsRef.current.add(id);
+        }
+        writeDeletedProductIdsEverywhere(deletedProductIdsRef.current);
+
         if (Array.isArray(snapshot.deletedOrderIds)) {
           for (const id of snapshot.deletedOrderIds) {
             if (id) deletedOrderIdsRef.current.add(id);
@@ -1387,9 +1483,15 @@ export default function App() {
           });
         }
 
-        if (Array.isArray(snapshot.products) && snapshot.products.length > 0) {
-          setProducts(snapshot.products ?? []);
-          writeProductsToLocalStorage(snapshot.products ?? []);
+        if (Array.isArray(snapshot.products)) {
+          const filteredRemoteProducts = filterProductsByDeleted(
+            snapshot.products ?? [],
+            deletedProductIdsRef.current
+          );
+          if (filteredRemoteProducts.length > 0) {
+            setProducts(filteredRemoteProducts);
+            writeProductsToLocalStorage(filteredRemoteProducts);
+          }
         }
 
         if (Array.isArray(snapshot.dtfPrices) && snapshot.dtfPrices.length > 0) {
@@ -1430,6 +1532,10 @@ export default function App() {
 
   const buildSnapshotPayload = useCallback((): KaosLabLanSnapshot => {
     const cur = latestRef.current;
+    const activeProducts = filterProductsByDeleted(
+      cur.products,
+      deletedProductIdsRef.current
+    );
     return {
       updatedAt: new Date().toISOString(),
       updatedBy: cur.operatorName,
@@ -1441,7 +1547,7 @@ export default function App() {
       deletedAccountIds: Array.from(deletedAccountIdsRef.current),
       cashExpenses: cur.cashExpenses,
       debtsReceivables: cur.debtsReceivables,
-      products: cur.products,
+      products: activeProducts,
       dtfPrices: cur.dtfPrices,
       vendors: cur.vendors,
       pricingConfig: cur.pricingConfig,
@@ -1546,7 +1652,9 @@ export default function App() {
       delU: snapshot.deletedAccountIds ?? [],
       e: (snapshot.cashExpenses ?? []).length,
       d: (snapshot.debtsReceivables ?? []).length,
-      p: (snapshot.products ?? []).length,
+      p: (snapshot.products ?? []).map(
+        (pr) => `${pr.id}:${pr.name}:${pr.retailPrice}:${pr.wholesalePrice}:${pr.isActive}:${pr.updatedAt ?? ''}`
+      ),
       dtf: (snapshot.dtfPrices ?? []).length,
       v: (snapshot.vendors ?? []).length,
       s: (snapshot.stocks ?? []).length,
@@ -1815,7 +1923,7 @@ export default function App() {
       isOwner={isOwner}
       operatorName={operatorName}
       products={products}
-      setProducts={setProducts}
+      onChangeProducts={handleChangeProducts}
       dtfPrices={dtfPrices}
       setDtfPrices={setDtfPrices}
       vendors={vendors}
