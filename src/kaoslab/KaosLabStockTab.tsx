@@ -62,8 +62,6 @@ const PND_ADMIN = {
   warnText: '#B91C1C',
   okBg: '#DCFCE7',
   okText: '#15803D',
-  amberBg: '#FEF3C7',
-  amberText: '#B45309',
 };
 
 const SIZE_OPTIONS = [
@@ -79,7 +77,9 @@ const SIZE_OPTIONS = [
 ] as const satisfies readonly SizeCode[];
 
 const STOCK_LOCAL_KEY = 'kaoslab_stock_entries_v2';
+const DELETED_STOCK_LOCAL_KEY = 'kaoslab_deleted_stock_ids_v1';
 let memoryFallbackStocks: StockEntry[] = [];
+let memoryFallbackDeletedStocks: string[] = [];
 
 function resolveSupabaseConfig(
   supabaseUrl?: string,
@@ -100,22 +100,69 @@ function resolveSupabaseConfig(
   };
 }
 
-function readLocalStocks(): StockEntry[] {
+function readDeletedStockIds(): Set<string> {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      const raw = window.localStorage.getItem(STOCK_LOCAL_KEY);
+      const raw = window.localStorage.getItem(DELETED_STOCK_LOCAL_KEY);
       if (raw !== null) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
-          memoryFallbackStocks = parsed;
-          return parsed;
+          const clean = parsed.filter(
+            (x): x is string => typeof x === 'string' && x.length > 0
+          );
+          memoryFallbackDeletedStocks = clean;
+          return new Set(clean);
         }
       }
     }
   } catch {
     // Fallback ke memori jika localStorage tidak tersedia
   }
-  return memoryFallbackStocks;
+  return new Set(memoryFallbackDeletedStocks);
+}
+
+function writeDeletedStockIds(ids: Set<string>): void {
+  const arr = Array.from(ids);
+  memoryFallbackDeletedStocks = arr;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(DELETED_STOCK_LOCAL_KEY, JSON.stringify(arr));
+    }
+  } catch {
+    // Abaikan error penyimpanan browser
+  }
+}
+
+function filterDeletedStocks(
+  items: StockEntry[],
+  deletedSet: Set<string>
+): StockEntry[] {
+  if (!Array.isArray(items)) return [];
+  if (deletedSet.size === 0) return items;
+  return items.filter((s) => !deletedSet.has(s.id));
+}
+
+function readLocalStocks(deletedSet?: Set<string>): StockEntry[] {
+  const activeDeleted = deletedSet ?? readDeletedStockIds();
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(STOCK_LOCAL_KEY);
+      if (raw !== null) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const filtered = filterDeletedStocks(
+            parsed as StockEntry[],
+            activeDeleted
+          );
+          memoryFallbackStocks = filtered;
+          return filtered;
+        }
+      }
+    }
+  } catch {
+    // Fallback ke memori jika localStorage tidak tersedia
+  }
+  return filterDeletedStocks(memoryFallbackStocks, activeDeleted);
 }
 
 function writeLocalStocks(items: StockEntry[]): void {
@@ -223,6 +270,8 @@ export default function KaosLabStockTab({
   supabaseAnonKey,
   onSendStockToOrderScreen,
 }: KaosLabStockTabProps) {
+  const deletedStockIdsRef = useRef<Set<string>>(readDeletedStockIds());
+
   const [stockProdId, setStockProdId] = useState<string>('');
   const [stockColor, setStockColor] = useState<string>('');
   const [stockSize, setStockSize] = useState<string>('');
@@ -237,7 +286,6 @@ export default function KaosLabStockTab({
   const [statusBanner, setStatusBanner] = useState<string>('');
   const [stockAlertNotice, setStockAlertNotice] = useState<string>('');
 
-  // State CRUD Edit pada baris tabel stok
   const [editingStockId, setEditingStockId] = useState<string | null>(null);
   const [editColor, setEditColor] = useState<string>('');
   const [editSize, setEditSize] = useState<SizeCode>('L');
@@ -245,10 +293,11 @@ export default function KaosLabStockTab({
   const [editPriceInput, setEditPriceInput] = useState<string>('0');
 
   const [localStocks, setLocalStocks] = useState<StockEntry[]>(() => {
-    if (Array.isArray(stocks) && stocks.length > 0) {
-      return stocks as StockEntry[];
-    }
-    return readLocalStocks();
+    const base =
+      Array.isArray(stocks) && stocks.length > 0
+        ? (stocks as StockEntry[])
+        : readLocalStocks(deletedStockIdsRef.current);
+    return filterDeletedStocks(base, deletedStockIdsRef.current);
   });
 
   const latestStocksRef = useRef<StockEntry[]>(localStocks);
@@ -272,10 +321,14 @@ export default function KaosLabStockTab({
 
   const commitStocks = useCallback(
     (nextList: StockEntry[]) => {
-      latestStocksRef.current = nextList;
-      setLocalStocks(nextList);
-      writeLocalStocks(nextList);
-      onChangeStocks(nextList);
+      const cleaned = filterDeletedStocks(
+        nextList,
+        deletedStockIdsRef.current
+      );
+      latestStocksRef.current = cleaned;
+      setLocalStocks(cleaned);
+      writeLocalStocks(cleaned);
+      onChangeStocks(cleaned);
     },
     [onChangeStocks]
   );
@@ -313,7 +366,6 @@ export default function KaosLabStockTab({
     [syncOpts, operatorName]
   );
 
-  // Load awal otomatis dari Supabase hanya jika stok lokal & prop masih kosong
   useEffect(() => {
     if (
       (Array.isArray(stocks) && stocks.length > 0) ||
@@ -335,11 +387,16 @@ export default function KaosLabStockTab({
           return;
         }
         if (Array.isArray(remoteStocks) && remoteStocks.length > 0) {
-          const normalized = mapRemoteStocksToEntries(remoteStocks);
-          commitStocks(normalized);
-          setStatusBanner(
-            `Terhubung ke Supabase: ${normalized.length} data stok dimuat.`
+          const normalized = filterDeletedStocks(
+            mapRemoteStocksToEntries(remoteStocks),
+            deletedStockIdsRef.current
           );
+          if (normalized.length > 0) {
+            commitStocks(normalized);
+            setStatusBanner(
+              `Terhubung ke Supabase: ${normalized.length} data stok dimuat.`
+            );
+          }
         }
       } catch {
         // Biarkan kosong jika tidak ada data di Supabase
@@ -353,9 +410,13 @@ export default function KaosLabStockTab({
 
   useEffect(() => {
     if (Array.isArray(stocks) && stocks.length > 0) {
-      latestStocksRef.current = stocks as StockEntry[];
-      setLocalStocks(stocks as StockEntry[]);
-      writeLocalStocks(stocks as StockEntry[]);
+      const cleaned = filterDeletedStocks(
+        stocks as StockEntry[],
+        deletedStockIdsRef.current
+      );
+      latestStocksRef.current = cleaned;
+      setLocalStocks(cleaned);
+      writeLocalStocks(cleaned);
     }
   }, [stocks]);
 
@@ -406,7 +467,10 @@ export default function KaosLabStockTab({
     try {
       const { stocks: remoteStocks } = await pullStockDataFromSupabase(syncOpts);
       if (remoteStocks && remoteStocks.length > 0) {
-        const normalized = mapRemoteStocksToEntries(remoteStocks);
+        const normalized = filterDeletedStocks(
+          mapRemoteStocksToEntries(remoteStocks),
+          deletedStockIdsRef.current
+        );
         commitStocks(normalized);
         setStatusBanner(
           `Sinkron berhasil: ${normalized.length} data stok dimuat dari Supabase.`
@@ -525,7 +589,6 @@ export default function KaosLabStockTab({
     [localStocks, onSendStockToOrderScreen]
   );
 
-  // CREATE / UPDATE (Tambah ke tabel di bawah & simpan ke Supabase)
   const handleAdjustStock = useCallback(async () => {
     const targetProduct = stockProduct;
     if (!targetProduct) {
@@ -588,6 +651,8 @@ export default function KaosLabStockTab({
       nextStocks = [...currentList, targetStock];
     }
 
+    deletedStockIdsRef.current.delete(targetStock.id);
+    writeDeletedStockIds(deletedStockIdsRef.current);
     commitStocks(nextStocks);
 
     setStockColor('');
@@ -689,6 +754,9 @@ export default function KaosLabStockTab({
 
   const handleDeleteStock = useCallback(
     async (stockId: string) => {
+      deletedStockIdsRef.current.add(stockId);
+      writeDeletedStockIds(deletedStockIdsRef.current);
+
       const target = latestStocksRef.current.find((s) => s.id === stockId);
       const nextStocks = latestStocksRef.current.filter((s) => s.id !== stockId);
       commitStocks(nextStocks);
@@ -717,6 +785,11 @@ export default function KaosLabStockTab({
   const handleDeleteSelected = useCallback(async () => {
     if (selectedIds.length === 0) return;
     const toDelete = new Set(selectedIds);
+    for (const id of toDelete) {
+      deletedStockIdsRef.current.add(id);
+    }
+    writeDeletedStockIds(deletedStockIdsRef.current);
+
     const nextStocks = latestStocksRef.current.filter(
       (s) => !toDelete.has(s.id)
     );
@@ -739,6 +812,11 @@ export default function KaosLabStockTab({
 
   const handleClearAllStocks = useCallback(async () => {
     const previousList = [...latestStocksRef.current];
+    for (const item of previousList) {
+      deletedStockIdsRef.current.add(item.id);
+    }
+    writeDeletedStockIds(deletedStockIdsRef.current);
+
     commitStocks([]);
     setSelectedIds([]);
     setEditingStockId(null);
@@ -826,7 +904,6 @@ export default function KaosLabStockTab({
         borderColor: PND_ADMIN.border,
       }}
     >
-      {/* HEADER MIRIP REFERENSI TABEL INVENTORI */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="min-w-0 flex-1">
           <div className="text-[11px]" style={{ color: PND_ADMIN.navyMuted }}>
@@ -909,7 +986,6 @@ export default function KaosLabStockTab({
         </div>
       </div>
 
-      {/* PEMBERITAHUAN STOK KOSONG */}
       {stockAlertNotice && (
         <div
           role="alert"
@@ -924,7 +1000,6 @@ export default function KaosLabStockTab({
         </div>
       )}
 
-      {/* FORM PENAMBAHAN STOK */}
       {showAddForm && (
         <div
           className="rounded-xl p-3.5 border flex flex-col gap-3"
@@ -1116,7 +1191,6 @@ export default function KaosLabStockTab({
         </div>
       )}
 
-      {/* REKOMENDASI BELANJA STOK */}
       {stockRecommendations.length > 0 && (
         <div className="flex flex-col gap-1.5">
           <span
@@ -1169,7 +1243,6 @@ export default function KaosLabStockTab({
         </div>
       )}
 
-      {/* TAB FILTER STATUS + SEARCH BAR */}
       <div className="flex flex-col gap-2.5">
         <div
           className="flex items-center gap-4 border-b text-xs font-bold"
@@ -1226,7 +1299,6 @@ export default function KaosLabStockTab({
         </div>
       </div>
 
-      {/* TABEL STOK KAOS */}
       {filteredStocks.length === 0 ? (
         <div
           className="rounded-xl p-6 text-center text-xs border"
@@ -1530,7 +1602,6 @@ export default function KaosLabStockTab({
         </div>
       )}
 
-      {/* STATUS SIMPAN / SINKRONISASI PALING BAWAH */}
       {statusBanner && (
         <div
           role="status"
