@@ -28,6 +28,7 @@ import KaosLabAdminPanel from './kaoslab/KaosLabAdminPanel';
 import KaosLabDtfVendorTab from './kaoslab/KaosLabDtfVendorTab';
 import KaosLabStockTab from './kaoslab/KaosLabStockTab';
 import {
+  ALL_SIZES,
   DEFAULT_DTF_PRICES,
   DEFAULT_PRICING_CONFIG,
   DEFAULT_PRODUCTS,
@@ -77,6 +78,9 @@ const AUTH_SESSION_STORAGE_KEY = '@kaoslab:auth_session_v1';
 const DELETED_ACCOUNTS_STORAGE_KEY = '@kaoslab:deleted_account_ids_v1';
 const DELETED_ORDERS_STORAGE_KEY = '@kaoslab:deleted_order_ids_v1';
 const STOCK_ENTRIES_STORAGE_KEY = 'kaoslab_stock_entries_v2';
+const PRODUCTS_LOCAL_KEY = 'kaoslab_products_v1';
+const PRICING_CONFIG_LOCAL_KEY = 'kaoslab_pricing_config_v1';
+const DTF_PRICES_LOCAL_KEY = 'kaoslab_dtf_prices_v1';
 const AUDIT_BRAND_NAME = 'KAOSLAB';
 
 const PND_ACCENT = {
@@ -175,6 +179,123 @@ function writeStocksToLocalStorage(items: StockItem[]): void {
     }
   } catch {
     // Abaikan error simpan stok lokal
+  }
+}
+
+function normalizeSurcharges(
+  override?: Partial<PricingConfig['sizeSurcharges']>
+): PricingConfig['sizeSurcharges'] {
+  const res = {} as PricingConfig['sizeSurcharges'];
+  for (const sz of ALL_SIZES) {
+    const raw = override?.[sz] ?? DEFAULT_PRICING_CONFIG.sizeSurcharges[sz] ?? 0;
+    const num = Number(raw);
+    res[sz] = Number.isFinite(num) && num >= 0 ? num : 0;
+  }
+  return res;
+}
+
+function normalizePricingConfig(
+  rawCfg?: Partial<PricingConfig> | null
+): PricingConfig {
+  if (!rawCfg || typeof rawCfg !== 'object') {
+    return {
+      ...DEFAULT_PRICING_CONFIG,
+      sizeSurcharges: normalizeSurcharges(DEFAULT_PRICING_CONFIG.sizeSurcharges),
+    };
+  }
+  const minQtyNum = Number(rawCfg.wholesaleMinQty);
+  return {
+    ...DEFAULT_PRICING_CONFIG,
+    ...rawCfg,
+    wholesaleMinQty:
+      Number.isFinite(minQtyNum) && minQtyNum >= 1
+        ? minQtyNum
+        : DEFAULT_PRICING_CONFIG.wholesaleMinQty,
+    sizeSurcharges: normalizeSurcharges(rawCfg.sizeSurcharges),
+  };
+}
+
+function readProductsFromLocalStorage(): Product[] {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(PRODUCTS_LOCAL_KEY);
+      if (raw !== null) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed as Product[];
+        }
+      }
+    }
+  } catch {
+    // Abaikan error baca produk lokal
+  }
+  return DEFAULT_PRODUCTS;
+}
+
+function writeProductsToLocalStorage(items: Product[]): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(PRODUCTS_LOCAL_KEY, JSON.stringify(items));
+    }
+  } catch {
+    // Abaikan error simpan produk lokal
+  }
+}
+
+function readPricingConfigFromLocalStorage(): PricingConfig {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(PRICING_CONFIG_LOCAL_KEY);
+      if (raw !== null) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return normalizePricingConfig(parsed as Partial<PricingConfig>);
+        }
+      }
+    }
+  } catch {
+    // Abaikan error baca pricing config lokal
+  }
+  return normalizePricingConfig(DEFAULT_PRICING_CONFIG);
+}
+
+function writePricingConfigToLocalStorage(cfg: PricingConfig): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(
+        PRICING_CONFIG_LOCAL_KEY,
+        JSON.stringify(normalizePricingConfig(cfg))
+      );
+    }
+  } catch {
+    // Abaikan error simpan pricing config lokal
+  }
+}
+
+function readDtfPricesFromLocalStorage(): DtfPriceItem[] {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(DTF_PRICES_LOCAL_KEY);
+      if (raw !== null) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed as DtfPriceItem[];
+        }
+      }
+    }
+  } catch {
+    // Abaikan error baca DTF lokal
+  }
+  return DEFAULT_DTF_PRICES;
+}
+
+function writeDtfPricesToLocalStorage(items: DtfPriceItem[]): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(DTF_PRICES_LOCAL_KEY, JSON.stringify(items));
+    }
+  } catch {
+    // Abaikan error simpan DTF lokal
   }
 }
 
@@ -852,6 +973,8 @@ function KaosLabShell({
                 onChangeProducts={setProducts}
                 pricingConfig={pricingConfig}
                 onChangePricingConfig={setPricingConfig}
+                operatorName={operatorName}
+                supabaseUrl={lanServerUrl}
               />
             )}
 
@@ -919,11 +1042,15 @@ export default function App() {
     DEFAULT_OWNER_ACCOUNTS
   );
 
-  const [products, setProducts] = useState<Product[]>(DEFAULT_PRODUCTS);
-  const [dtfPrices, setDtfPrices] = useState<DtfPriceItem[]>(DEFAULT_DTF_PRICES);
+  const [products, setProducts] = useState<Product[]>(() =>
+    readProductsFromLocalStorage()
+  );
+  const [dtfPrices, setDtfPrices] = useState<DtfPriceItem[]>(() =>
+    readDtfPricesFromLocalStorage()
+  );
   const [vendors, setVendors] = useState<Vendor[]>(DEFAULT_VENDORS);
-  const [pricingConfig, setPricingConfig] = useState<PricingConfig>(
-    DEFAULT_PRICING_CONFIG
+  const [pricingConfig, setPricingConfig] = useState<PricingConfig>(() =>
+    readPricingConfigFromLocalStorage()
   );
   const [stocks, setStocks] = useState<StockItem[]>(() =>
     readStocksFromLocalStorage()
@@ -993,21 +1120,7 @@ export default function App() {
     priceLogs,
   });
 
-  useEffect(() => {
-    latestRef.current = {
-      operatorName,
-      orders,
-      staffAccounts,
-      cashExpenses,
-      debtsReceivables,
-      products,
-      dtfPrices,
-      vendors,
-      pricingConfig,
-      stocks,
-      priceLogs,
-    };
-  }, [
+  latestRef.current = {
     operatorName,
     orders,
     staffAccounts,
@@ -1019,7 +1132,19 @@ export default function App() {
     pricingConfig,
     stocks,
     priceLogs,
-  ]);
+  };
+
+  useEffect(() => {
+    writeProductsToLocalStorage(products);
+  }, [products]);
+
+  useEffect(() => {
+    writeDtfPricesToLocalStorage(dtfPrices);
+  }, [dtfPrices]);
+
+  useEffect(() => {
+    writePricingConfigToLocalStorage(pricingConfig);
+  }, [pricingConfig]);
 
   useEffect(() => {
     writeStocksToLocalStorage(stocks);
@@ -1032,20 +1157,24 @@ export default function App() {
     } finally {
       window.setTimeout(() => {
         isApplyingRemoteRef.current = false;
-      }, 0);
+      }, 150);
+    }
+  }, []);
+
+  const handleMarkOrderActive = useCallback((orderId: string) => {
+    if (!orderId) return;
+    if (deletedOrderIdsRef.current.has(orderId)) {
+      deletedOrderIdsRef.current.delete(orderId);
+      writeIdSetToLocalStorage(
+        DELETED_ORDERS_STORAGE_KEY,
+        deletedOrderIdsRef.current
+      );
     }
   }, []);
 
   const handleDeleteOrderPermanent = useCallback((orderId: string) => {
+    if (!orderId) return;
     deletedOrderIdsRef.current.add(orderId);
-    writeIdSetToLocalStorage(
-      DELETED_ORDERS_STORAGE_KEY,
-      deletedOrderIdsRef.current
-    );
-  }, []);
-
-  const handleMarkOrderActive = useCallback((orderId: string) => {
-    deletedOrderIdsRef.current.delete(orderId);
     writeIdSetToLocalStorage(
       DELETED_ORDERS_STORAGE_KEY,
       deletedOrderIdsRef.current
@@ -1096,16 +1225,36 @@ export default function App() {
         if (Array.isArray(saved.debtsReceivables)) {
           setDebtsReceivables(saved.debtsReceivables);
         }
+
+        const localProducts = readProductsFromLocalStorage();
         if (Array.isArray(saved.products) && saved.products.length > 0) {
           setProducts(saved.products);
+          writeProductsToLocalStorage(saved.products);
+        } else if (localProducts.length > 0) {
+          setProducts(localProducts);
         }
+
+        const localDtf = readDtfPricesFromLocalStorage();
         if (Array.isArray(saved.dtfPrices) && saved.dtfPrices.length > 0) {
           setDtfPrices(saved.dtfPrices);
+          writeDtfPricesToLocalStorage(saved.dtfPrices);
+        } else if (localDtf.length > 0) {
+          setDtfPrices(localDtf);
         }
+
         if (Array.isArray(saved.vendors) && saved.vendors.length > 0) {
           setVendors(saved.vendors);
         }
-        if (saved.pricingConfig) setPricingConfig(saved.pricingConfig);
+
+        const localCfg = readPricingConfigFromLocalStorage();
+        if (saved.pricingConfig && typeof saved.pricingConfig === 'object') {
+          const mergedCfg = normalizePricingConfig(saved.pricingConfig);
+          setPricingConfig(mergedCfg);
+          writePricingConfigToLocalStorage(mergedCfg);
+        } else {
+          setPricingConfig(localCfg);
+        }
+
         if (Array.isArray(saved.stocks) && saved.stocks.length > 0) {
           setStocks(saved.stocks);
         } else {
@@ -1125,7 +1274,7 @@ export default function App() {
           );
         }
       } catch {
-        // Fallback ke state default
+        // Fallback ke state default / localStorage
       } finally {
         if (mounted) {
           setIsHydrated(true);
@@ -1240,10 +1389,12 @@ export default function App() {
 
         if (Array.isArray(snapshot.products) && snapshot.products.length > 0) {
           setProducts(snapshot.products ?? []);
+          writeProductsToLocalStorage(snapshot.products ?? []);
         }
 
         if (Array.isArray(snapshot.dtfPrices) && snapshot.dtfPrices.length > 0) {
           setDtfPrices(snapshot.dtfPrices ?? []);
+          writeDtfPricesToLocalStorage(snapshot.dtfPrices ?? []);
         }
 
         if (Array.isArray(snapshot.vendors) && snapshot.vendors.length > 0) {
@@ -1251,7 +1402,9 @@ export default function App() {
         }
 
         if (snapshot.pricingConfig) {
-          setPricingConfig(snapshot.pricingConfig);
+          const mergedCfg = normalizePricingConfig(snapshot.pricingConfig);
+          setPricingConfig(mergedCfg);
+          writePricingConfigToLocalStorage(mergedCfg);
         }
 
         if (Array.isArray(snapshot.stocks) && snapshot.stocks.length > 0) {
