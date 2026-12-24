@@ -99,6 +99,12 @@ const QUICK_POSITIONS = [
 
 const WEEKDAY_LABELS = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
 
+const DELETED_STOCK_STORAGE_KEY = 'kaoslab_deleted_stock_ids_v1';
+const DELETED_PRODUCT_STORAGE_KEYS = [
+  '@kaoslab:deleted_product_ids_v1',
+  'kaoslab_deleted_product_ids_v1',
+];
+
 const PALETTE = {
   white: '#FFFFFF',
   surface: '#F8FAFC',
@@ -117,6 +123,29 @@ const PALETTE = {
   rose: '#E11D48',
   roseSoft: '#FFF1F2',
 };
+
+function readDeletedIds(keys: string[]): Set<string> {
+  const out = new Set<string>();
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      for (const k of keys) {
+        const raw = window.localStorage.getItem(k);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (typeof item === 'string' && item.trim()) {
+              out.add(item.trim());
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Abaikan error storage
+  }
+  return out;
+}
 
 function uid(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random()
@@ -546,14 +575,41 @@ export default function OrderScreen({
   const [paidAmountInput, setPaidAmountInput] = useState<string>('');
   const [paymentNotes, setPaymentNotes] = useState<string>('');
 
+  const activeProducts = useMemo(() => {
+    const deletedProdIds = readDeletedIds(DELETED_PRODUCT_STORAGE_KEYS);
+    return (Array.isArray(products) ? products : []).filter(
+      (p) => p && p.id && !deletedProdIds.has(p.id)
+    );
+  }, [products]);
+
+  const activeStocks = useMemo(() => {
+    const deletedStockIds = readDeletedIds([DELETED_STOCK_STORAGE_KEY]);
+    const deletedProdIds = readDeletedIds(DELETED_PRODUCT_STORAGE_KEYS);
+    const validProdIds = new Set(activeProducts.map((p) => p.id));
+
+    return (Array.isArray(stocks) ? stocks : []).filter((st) => {
+      if (!st || !st.id) return false;
+      if (deletedStockIds.has(st.id)) return false;
+      if (st.productId && deletedProdIds.has(st.productId)) return false;
+      if (
+        activeProducts.length > 0 &&
+        st.productId &&
+        !validProdIds.has(st.productId)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [stocks, activeProducts]);
+
   const masterProducts = useMemo(
-    () => products.filter((p) => p.isActive !== false),
-    [products]
+    () => activeProducts.filter((p) => p.isActive !== false),
+    [activeProducts]
   );
 
   const masterProductCatalog = useMemo(
-    () => (masterProducts.length > 0 ? masterProducts : products),
-    [masterProducts, products]
+    () => (masterProducts.length > 0 ? masterProducts : activeProducts),
+    [masterProducts, activeProducts]
   );
 
   const masterModels = useMemo(() => {
@@ -578,7 +634,7 @@ export default function OrderScreen({
       size?: SizeCode
     ) => {
       const cleanColor = (color ?? '').trim().toLowerCase();
-      return stocks.reduce((sum, st) => {
+      return activeStocks.reduce((sum, st) => {
         const stQty = Math.max(0, Number(st.quantity) || 0);
         const matchProd =
           (productId && st.productId === productId) ||
@@ -595,7 +651,7 @@ export default function OrderScreen({
         return sum + stQty;
       }, 0);
     },
-    [stocks]
+    [activeStocks]
   );
 
   const resetForm = useCallback(() => {
@@ -839,7 +895,7 @@ export default function OrderScreen({
         ) ?? null;
 
       const matchedStock =
-        stocks.find(
+        activeStocks.find(
           (s) =>
             (payload.stockId && s.id === payload.stockId) ||
             (s.productId === (matchedProd?.id ?? payload.productId) &&
@@ -850,17 +906,14 @@ export default function OrderScreen({
               (!payload.size || s.size === payload.size))
         ) ?? null;
 
-      const available: number =
-        typeof payload.availableStock === 'number'
-          ? payload.availableStock
-          : matchedStock
-            ? Math.max(0, Number(matchedStock.quantity) || 0)
-            : getProductAvailableStock(
-                matchedProd?.id ?? payload.productId,
-                matchedProd?.name ?? payload.productName,
-                payload.color,
-                payload.size
-              );
+      const available: number = matchedStock
+        ? Math.max(0, Number(matchedStock.quantity) || 0)
+        : getProductAvailableStock(
+            matchedProd?.id ?? payload.productId,
+            matchedProd?.name ?? payload.productName,
+            payload.color,
+            payload.size
+          );
 
       const targetSize: SizeCode = toSizeCode(
         payload.size ?? matchedStock?.size,
@@ -931,7 +984,7 @@ export default function OrderScreen({
         return [updatedFirst, ...prev.slice(1)];
       });
     },
-    [masterProductCatalog, stocks, getProductAvailableStock]
+    [masterProductCatalog, activeStocks, getProductAvailableStock]
   );
 
   useEffect(() => {
@@ -996,7 +1049,7 @@ export default function OrderScreen({
     []
   );
 
-    const handleSelectMasterProduct = useCallback(
+  const handleSelectMasterProduct = useCallback(
     (blockId: string, prod: Product) => {
       const availQty = getProductAvailableStock(prod.id, prod.name);
       if (availQty <= 0) {
@@ -1013,7 +1066,7 @@ export default function OrderScreen({
         return next;
       });
 
-      const matchedItem = stocks.find((st) => {
+      const matchedItem = activeStocks.find((st) => {
         const r = st as unknown as Record<string, unknown>;
         return (
           st.productId === prod.id ||
@@ -1031,7 +1084,7 @@ export default function OrderScreen({
       const firstReadyStock =
         matchedItem && (Number(matchedItem.quantity) || 0) > 0
           ? matchedItem
-          : stocks.find(
+          : activeStocks.find(
               (st) =>
                 (st.productId === prod.id ||
                   st.productName.trim().toLowerCase() ===
@@ -1049,41 +1102,28 @@ export default function OrderScreen({
             productName: '',
             fabric: '',
             gramasi: '',
+            sleeve: 'Pendek',
             customSleeveName: '',
+            color: '',
             customShirtPrice: undefined,
           };
         }
-
-        const nextSizeQuantities: SizeQuantityForm =
-          Object.keys(blk.sizeQuantities ?? {}).length > 0
-            ? { ...(blk.sizeQuantities ?? {}) }
-            : firstReadyStock
-              ? { [firstReadyStock.size]: 1 }
-              : {};
-
         return {
           ...blk,
           productId: prod.id,
           productName: prod.name,
-          fabric: prod.fabric ?? '',
-          gramasi: prod.gramasi ?? '',
-          sleeve: toSleeveType(prod.sleeve, blk.sleeve || 'Pendek'),
-          customSleeveName:
-            prod.sleeve === 'CUSTOM'
-              ? prod.customSleeveName || modelLabel
-              : modelLabel,
-          color:
-            blk.color && prod.colors?.includes(blk.color)
-              ? blk.color
-              : firstReadyStock?.color || blk.color || '',
-          sizeQuantities: nextSizeQuantities,
-          customShirtPrice: itemPrice > 0 ? itemPrice : prod.retailPrice,
+          fabric: prod.fabric ?? blk.fabric,
+          gramasi: prod.gramasi ?? blk.gramasi,
+          sleeve: toSleeveType(prod.sleeve, blk.sleeve),
+          customSleeveName: modelLabel || blk.customSleeveName,
+          color: firstReadyStock?.color || blk.color,
+          customShirtPrice: itemPrice > 0 ? itemPrice : blk.customShirtPrice,
         };
       });
     },
-    [getProductAvailableStock, stocks, updateShirtBlock]
+    [getProductAvailableStock, activeStocks, updateShirtBlock]
   );
-
+  
   const handleSelectMasterModel = useCallback(
     (blockId: string, modelLabel: string) => {
       updateShirtBlock(blockId, (blk) => {
