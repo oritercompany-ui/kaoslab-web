@@ -39,9 +39,52 @@ const PND_ADMIN = {
 
 const PRODUCTS_LOCAL_KEY = 'kaoslab_products_v1';
 const PRICING_CONFIG_LOCAL_KEY = 'kaoslab_pricing_config_v1';
+const DELETED_PRODUCTS_LOCAL_KEY = 'kaoslab_deleted_product_ids_v1';
 
-let memoryFallbackProducts: Product[] = [];
+let memoryFallbackProducts: Product[] | null = null;
 let memoryFallbackPricingConfig: PricingConfig | null = null;
+
+function readDeletedProductIds(): Set<string> {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(DELETED_PRODUCTS_LOCAL_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return new Set(
+            parsed.filter((item): item is string => typeof item === 'string')
+          );
+        }
+      }
+    }
+  } catch {
+    // Abaikan error baca daftar ID terhapus
+  }
+  return new Set<string>();
+}
+
+function writeDeletedProductIds(ids: Set<string>): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(
+        DELETED_PRODUCTS_LOCAL_KEY,
+        JSON.stringify(Array.from(ids))
+      );
+    }
+  } catch {
+    // Abaikan error tulis daftar ID terhapus
+  }
+}
+
+function filterOutDeletedProducts(
+  items: Product[],
+  deletedIds: Set<string>
+): Product[] {
+  if (!Array.isArray(items) || deletedIds.size === 0) {
+    return Array.isArray(items) ? items : [];
+  }
+  return items.filter((p) => !deletedIds.has(p.id));
+}
 
 function normalizeSizeSurcharges(
   base: PricingConfig['sizeSurcharges'],
@@ -56,15 +99,19 @@ function normalizeSizeSurcharges(
   return result;
 }
 
-function readLocalProducts(): Product[] {
+function readLocalProducts(deletedIds: Set<string>): Product[] | null {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       const raw = window.localStorage.getItem(PRODUCTS_LOCAL_KEY);
       if (raw !== null) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          memoryFallbackProducts = parsed as Product[];
-          return parsed as Product[];
+        if (Array.isArray(parsed)) {
+          const cleaned = filterOutDeletedProducts(
+            parsed as Product[],
+            deletedIds
+          );
+          memoryFallbackProducts = cleaned;
+          return cleaned;
         }
       }
     }
@@ -143,12 +190,20 @@ export default function KaosLabAdminPanel({
   supabaseUrl,
   supabaseAnonKey,
 }: KaosLabAdminPanelProps) {
+  const deletedIdsRef = useRef<Set<string>>(readDeletedProductIds());
+
   const [localProducts, setLocalProducts] = useState<Product[]>(() => {
-    if (Array.isArray(products) && products.length > 0) {
-      writeLocalProducts(products);
-      return products;
+    const deletedSet = deletedIdsRef.current;
+    const fromStorage = readLocalProducts(deletedSet);
+    if (fromStorage !== null) {
+      return fromStorage;
     }
-    return readLocalProducts();
+    if (Array.isArray(products)) {
+      const cleaned = filterOutDeletedProducts(products, deletedSet);
+      writeLocalProducts(cleaned);
+      return cleaned;
+    }
+    return [];
   });
 
   const [localConfig, setLocalConfig] = useState<PricingConfig>(() =>
@@ -170,10 +225,11 @@ export default function KaosLabAdminPanel({
   }, [localConfig]);
 
   useEffect(() => {
-    if (Array.isArray(products) && products.length > 0) {
-      latestProductsRef.current = products;
-      setLocalProducts(products);
-      writeLocalProducts(products);
+    if (Array.isArray(products)) {
+      const cleaned = filterOutDeletedProducts(products, deletedIdsRef.current);
+      latestProductsRef.current = cleaned;
+      setLocalProducts(cleaned);
+      writeLocalProducts(cleaned);
     }
   }, [products]);
 
@@ -195,10 +251,11 @@ export default function KaosLabAdminPanel({
 
   const commitProducts = useCallback(
     (next: Product[]) => {
-      latestProductsRef.current = next;
-      setLocalProducts(next);
-      writeLocalProducts(next);
-      onChangeProducts(next);
+      const cleaned = filterOutDeletedProducts(next, deletedIdsRef.current);
+      latestProductsRef.current = cleaned;
+      setLocalProducts(cleaned);
+      writeLocalProducts(cleaned);
+      onChangeProducts(cleaned);
     },
     [onChangeProducts]
   );
@@ -213,8 +270,7 @@ export default function KaosLabAdminPanel({
     [onChangePricingConfig]
   );
 
-  const activeProductList =
-    localProducts.length > 0 ? localProducts : products;
+  const activeProductList = localProducts;
 
   const [selectedProductId, setSelectedProductId] = useState<string>(
     () => activeProductList[0]?.id ?? 'PRD-24SP'
@@ -286,6 +342,8 @@ export default function KaosLabAdminPanel({
       !activeProductList.some((p) => p.id === selectedProductId)
     ) {
       setSelectedProductId(activeProductList[0].id);
+    } else if (activeProductList.length === 0) {
+      setSelectedProductId('');
     }
   }, [activeProductList, selectedProductId]);
 
@@ -301,6 +359,10 @@ export default function KaosLabAdminPanel({
       setEditProdDesc(selectedProduct.description ?? '');
       setRetailInput(String(selectedProduct.retailPrice));
       setWholesaleInput(String(selectedProduct.wholesalePrice));
+    } else {
+      setEditProdName('');
+      setRetailInput('50000');
+      setWholesaleInput('47000');
     }
   }, [selectedProduct?.id]);
 
@@ -463,33 +525,27 @@ export default function KaosLabAdminPanel({
   const handleDeleteProduct = useCallback(
     (product: Product) => {
       const currentList = latestProductsRef.current;
-      if (currentList.length <= 1) {
-        window.alert('Info: Minimal harus tersisa 1 produk di katalog.');
-        return;
-      }
       const confirmed = window.confirm(
         `Hapus "${product.name}" dari katalog?`
       );
       if (!confirmed) return;
 
+      deletedIdsRef.current.add(product.id);
+      writeDeletedProductIds(deletedIdsRef.current);
+
       const remaining = currentList.filter((p) => p.id !== product.id);
       commitProducts(remaining);
-      setIsSaving(true);
-      void deleteProductFromSupabase(product.id, syncOpts)
-        .then(() => {
-          setStatusMessage(`Produk "${product.name}" dihapus.`);
-        })
-        .catch(() => {
-          setStatusMessage(
-            `Produk "${product.name}" dihapus di lokal; hapus cloud tertunda.`
-          );
-        })
-        .finally(() => {
-          setIsSaving(false);
-        });
-      if (selectedProductId === product.id && remaining[0]) {
-        setSelectedProductId(remaining[0].id);
+
+      if (selectedProductId === product.id) {
+        setSelectedProductId(remaining[0]?.id ?? '');
       }
+
+      setStatusMessage(`Produk "${product.name}" dihapus.`);
+      void deleteProductFromSupabase(product.id, syncOpts).catch(() => {
+        setStatusMessage(
+          `Produk "${product.name}" dihapus di lokal; hapus cloud tertunda.`
+        );
+      });
     },
     [commitProducts, selectedProductId, syncOpts]
   );
@@ -504,6 +560,11 @@ export default function KaosLabAdminPanel({
     const wholesale = Math.max(0, parseNum(newProdWholesale, 47000));
     const id = `PRD-${Date.now().toString().slice(-5)}`;
     const nowIso = new Date().toISOString();
+
+    if (deletedIdsRef.current.has(id)) {
+      deletedIdsRef.current.delete(id);
+      writeDeletedProductIds(deletedIdsRef.current);
+    }
 
     const created: Product = {
       id,
@@ -675,75 +736,59 @@ export default function KaosLabAdminPanel({
           Klik produk di bawah untuk mengubah detail, harga, ukuran, atau warna.
         </span>
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
-          {activeProductList.map((p) => {
-            const active = p.id === selectedProduct?.id;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setSelectedProductId(p.id)}
-                className="px-3.5 py-2 rounded-full text-xs font-extrabold border shrink-0 cursor-pointer transition"
-                style={{
-                  backgroundColor: active ? PND_ADMIN.navy : PND_ADMIN.navySoft,
-                  borderColor: active ? PND_ADMIN.navy : PND_ADMIN.border,
-                  color: active ? PND_ADMIN.white : PND_ADMIN.navy,
-                }}
-              >
-                {p.name}
-              </button>
-            );
-          })}
+          {activeProductList.length === 0 ? (
+            <span className="text-xs" style={{ color: '#64748B' }}>
+              Belum ada produk di katalog. Tambahkan produk baru di bagian 5.
+            </span>
+          ) : (
+            activeProductList.map((p) => {
+              const active = p.id === selectedProduct?.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setSelectedProductId(p.id)}
+                  className="px-3.5 py-2 rounded-full text-xs font-extrabold border shrink-0 cursor-pointer transition"
+                  style={{
+                    backgroundColor: active
+                      ? PND_ADMIN.navy
+                      : PND_ADMIN.navySoft,
+                    borderColor: active ? PND_ADMIN.navy : PND_ADMIN.border,
+                    color: active ? PND_ADMIN.white : PND_ADMIN.navy,
+                  }}
+                >
+                  {p.name}
+                </button>
+              );
+            })
+          )}
         </div>
       </div>
 
       {/* EDIT DETAIL PRODUK */}
-      <div
-        className="rounded-2xl p-3.5 border flex flex-col gap-2.5"
-        style={{
-          backgroundColor: PND_ADMIN.canvas,
-          borderColor: PND_ADMIN.border,
-        }}
-      >
-        <div className="flex flex-col gap-1">
-          <label
-            htmlFor="kaoslab-edit-prod-name"
-            className="text-xs font-bold"
-            style={{ color: PND_ADMIN.navy }}
-          >
-            2. Nama Produk
-          </label>
-          <input
-            id="kaoslab-edit-prod-name"
-            type="text"
-            value={editProdName}
-            onChange={(e) => setEditProdName(e.target.value)}
-            placeholder="Contoh: Cotton Combed 24s"
-            className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
-            style={{
-              backgroundColor: PND_ADMIN.white,
-              borderColor: PND_ADMIN.border,
-              color: PND_ADMIN.navy,
-            }}
-          />
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <div className="flex flex-col gap-1 min-w-0">
+      {selectedProduct && (
+        <div
+          className="rounded-2xl p-3.5 border flex flex-col gap-2.5"
+          style={{
+            backgroundColor: PND_ADMIN.canvas,
+            borderColor: PND_ADMIN.border,
+          }}
+        >
+          <div className="flex flex-col gap-1">
             <label
-              htmlFor="kaoslab-edit-retail"
+              htmlFor="kaoslab-edit-prod-name"
               className="text-xs font-bold"
               style={{ color: PND_ADMIN.navy }}
             >
-              Harga Eceran (Rp)
+              2. Nama Produk
             </label>
             <input
-              id="kaoslab-edit-retail"
+              id="kaoslab-edit-prod-name"
               type="text"
-              inputMode="numeric"
-              value={retailInput}
-              onChange={(e) => setRetailInput(e.target.value)}
-              placeholder="Contoh: 50000"
+              value={editProdName}
+              onChange={(e) => setEditProdName(e.target.value)}
+              placeholder="Contoh: Cotton Combed 24s"
               className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
               style={{
                 backgroundColor: PND_ADMIN.white,
@@ -753,110 +798,138 @@ export default function KaosLabAdminPanel({
             />
           </div>
 
-          <div className="flex flex-col gap-1 min-w-0">
-            <label
-              htmlFor="kaoslab-edit-wholesale"
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="flex flex-col gap-1 min-w-0">
+              <label
+                htmlFor="kaoslab-edit-retail"
+                className="text-xs font-bold"
+                style={{ color: PND_ADMIN.navy }}
+              >
+                Harga Eceran (Rp)
+              </label>
+              <input
+                id="kaoslab-edit-retail"
+                type="text"
+                inputMode="numeric"
+                value={retailInput}
+                onChange={(e) => setRetailInput(e.target.value)}
+                placeholder="Contoh: 50000"
+                className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+                style={{
+                  backgroundColor: PND_ADMIN.white,
+                  borderColor: PND_ADMIN.border,
+                  color: PND_ADMIN.navy,
+                }}
+              />
+            </div>
+
+            <div className="flex flex-col gap-1 min-w-0">
+              <label
+                htmlFor="kaoslab-edit-wholesale"
+                className="text-xs font-bold"
+                style={{ color: PND_ADMIN.navy }}
+              >
+                Harga Grosir (Rp)
+              </label>
+              <input
+                id="kaoslab-edit-wholesale"
+                type="text"
+                inputMode="numeric"
+                value={wholesaleInput}
+                onChange={(e) => setWholesaleInput(e.target.value)}
+                placeholder="Contoh: 47000"
+                className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+                style={{
+                  backgroundColor: PND_ADMIN.white,
+                  borderColor: PND_ADMIN.border,
+                  color: PND_ADMIN.navy,
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <span
               className="text-xs font-bold"
               style={{ color: PND_ADMIN.navy }}
             >
-              Harga Grosir (Rp)
-            </label>
-            <input
-              id="kaoslab-edit-wholesale"
-              type="text"
-              inputMode="numeric"
-              value={wholesaleInput}
-              onChange={(e) => setWholesaleInput(e.target.value)}
-              placeholder="Contoh: 47000"
-              className="w-full rounded-xl px-3.5 py-2.5 text-xs sm:text-sm border outline-none"
+              Ukuran Tersedia
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {ALL_SIZES.map((sz) => {
+                const enabled = Boolean(
+                  selectedProduct.availableSizes.includes(sz)
+                );
+                return (
+                  <button
+                    key={sz}
+                    type="button"
+                    aria-pressed={enabled}
+                    onClick={() => handleToggleProductSize(sz)}
+                    className="px-3 py-1.5 rounded-full text-xs font-extrabold border cursor-pointer transition"
+                    style={{
+                      backgroundColor: enabled
+                        ? PND_ADMIN.pink
+                        : PND_ADMIN.white,
+                      borderColor: enabled ? PND_ADMIN.pink : PND_ADMIN.border,
+                      color: enabled ? PND_ADMIN.white : PND_ADMIN.navy,
+                    }}
+                  >
+                    {sz}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <span
+              className="text-xs font-bold"
+              style={{ color: PND_ADMIN.navy }}
+            >
+              Warna Tersedia
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {allColorOptions.map((col) => {
+                const enabled = (
+                  selectedProduct.colors ?? DEFAULT_COLORS
+                ).includes(col);
+                return (
+                  <button
+                    key={col}
+                    type="button"
+                    aria-pressed={enabled}
+                    onClick={() => handleToggleProductColor(col)}
+                    className="px-3 py-1.5 rounded-full text-xs font-extrabold border cursor-pointer transition"
+                    style={{
+                      backgroundColor: enabled
+                        ? PND_ADMIN.navy
+                        : PND_ADMIN.white,
+                      borderColor: enabled ? PND_ADMIN.navy : PND_ADMIN.border,
+                      color: enabled ? PND_ADMIN.white : PND_ADMIN.navy,
+                    }}
+                  >
+                    {enabled ? col : `+ ${col}`}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2 pt-1">
+            <button
+              type="button"
+              onClick={handleSaveProductDetails}
+              className="px-3.5 py-2 rounded-xl text-xs font-extrabold border cursor-pointer"
               style={{
-                backgroundColor: PND_ADMIN.white,
-                borderColor: PND_ADMIN.border,
+                backgroundColor: PND_ADMIN.navySoft,
+                borderColor: PND_ADMIN.navy,
                 color: PND_ADMIN.navy,
               }}
-            />
-          </div>
-        </div>
+            >
+              Simpan Produk
+            </button>
 
-        <div className="flex flex-col gap-1.5">
-          <span
-            className="text-xs font-bold"
-            style={{ color: PND_ADMIN.navy }}
-          >
-            Ukuran Tersedia
-          </span>
-          <div className="flex flex-wrap gap-2">
-            {ALL_SIZES.map((sz) => {
-              const enabled = Boolean(
-                selectedProduct?.availableSizes.includes(sz)
-              );
-              return (
-                <button
-                  key={sz}
-                  type="button"
-                  aria-pressed={enabled}
-                  onClick={() => handleToggleProductSize(sz)}
-                  className="px-3 py-1.5 rounded-full text-xs font-extrabold border cursor-pointer transition"
-                  style={{
-                    backgroundColor: enabled ? PND_ADMIN.pink : PND_ADMIN.white,
-                    borderColor: enabled ? PND_ADMIN.pink : PND_ADMIN.border,
-                    color: enabled ? PND_ADMIN.white : PND_ADMIN.navy,
-                  }}
-                >
-                  {sz}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <span
-            className="text-xs font-bold"
-            style={{ color: PND_ADMIN.navy }}
-          >
-            Warna Tersedia
-          </span>
-          <div className="flex flex-wrap gap-2">
-            {allColorOptions.map((col) => {
-              const enabled = (
-                selectedProduct?.colors ?? DEFAULT_COLORS
-              ).includes(col);
-              return (
-                <button
-                  key={col}
-                  type="button"
-                  aria-pressed={enabled}
-                  onClick={() => handleToggleProductColor(col)}
-                  className="px-3 py-1.5 rounded-full text-xs font-extrabold border cursor-pointer transition"
-                  style={{
-                    backgroundColor: enabled ? PND_ADMIN.navy : PND_ADMIN.white,
-                    borderColor: enabled ? PND_ADMIN.navy : PND_ADMIN.border,
-                    color: enabled ? PND_ADMIN.white : PND_ADMIN.navy,
-                  }}
-                >
-                  {enabled ? col : `+ ${col}`}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap gap-2 pt-1">
-          <button
-            type="button"
-            onClick={handleSaveProductDetails}
-            className="px-3.5 py-2 rounded-xl text-xs font-extrabold border cursor-pointer"
-            style={{
-              backgroundColor: PND_ADMIN.navySoft,
-              borderColor: PND_ADMIN.navy,
-              color: PND_ADMIN.navy,
-            }}
-          >
-            Simpan Produk
-          </button>
-
-          {selectedProduct && (
             <button
               type="button"
               onClick={() => handleToggleProductActive(selectedProduct.id)}
@@ -869,9 +942,7 @@ export default function KaosLabAdminPanel({
             >
               {selectedProduct.isActive ? 'Nonaktifkan' : 'Aktifkan'}
             </button>
-          )}
 
-          {selectedProduct && (
             <button
               type="button"
               onClick={() => handleDeleteProduct(selectedProduct)}
@@ -884,9 +955,9 @@ export default function KaosLabAdminPanel({
             >
               Hapus
             </button>
-          )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* GROSIR & SURCHARGE */}
       <div
