@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ALL_SIZES,
   DEFAULT_COLORS,
@@ -37,6 +37,97 @@ const PND_ADMIN = {
   border: '#DCE3EE',
 };
 
+const PRODUCTS_LOCAL_KEY = 'kaoslab_products_v1';
+const PRICING_CONFIG_LOCAL_KEY = 'kaoslab_pricing_config_v1';
+
+let memoryFallbackProducts: Product[] = [];
+let memoryFallbackPricingConfig: PricingConfig | null = null;
+
+function normalizeSizeSurcharges(
+  base: PricingConfig['sizeSurcharges'],
+  override?: Partial<PricingConfig['sizeSurcharges']>
+): PricingConfig['sizeSurcharges'] {
+  const result = {} as PricingConfig['sizeSurcharges'];
+  for (const sz of ALL_SIZES) {
+    const raw = override?.[sz] ?? base?.[sz] ?? 0;
+    const num = Number(raw);
+    result[sz] = Number.isFinite(num) && num >= 0 ? num : 0;
+  }
+  return result;
+}
+
+function readLocalProducts(): Product[] {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(PRODUCTS_LOCAL_KEY);
+      if (raw !== null) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          memoryFallbackProducts = parsed as Product[];
+          return parsed as Product[];
+        }
+      }
+    }
+  } catch {
+    // Abaikan error baca localStorage
+  }
+  return memoryFallbackProducts;
+}
+
+function writeLocalProducts(items: Product[]): void {
+  memoryFallbackProducts = items;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(PRODUCTS_LOCAL_KEY, JSON.stringify(items));
+    }
+  } catch {
+    // Abaikan error tulis localStorage
+  }
+}
+
+function readLocalPricingConfig(fallback: PricingConfig): PricingConfig {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(PRICING_CONFIG_LOCAL_KEY);
+      if (raw !== null) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          const obj = parsed as Partial<PricingConfig>;
+          memoryFallbackPricingConfig = {
+            ...fallback,
+            ...obj,
+            wholesaleMinQty: Number.isFinite(Number(obj.wholesaleMinQty))
+              ? Number(obj.wholesaleMinQty)
+              : fallback.wholesaleMinQty,
+            sizeSurcharges: normalizeSizeSurcharges(
+              fallback.sizeSurcharges,
+              obj.sizeSurcharges
+            ),
+          };
+          return memoryFallbackPricingConfig;
+        }
+      }
+    }
+  } catch {
+    // Abaikan error baca localStorage
+  }
+  return {
+    ...fallback,
+    sizeSurcharges: normalizeSizeSurcharges(fallback.sizeSurcharges),
+  };
+}
+
+function writeLocalPricingConfig(cfg: PricingConfig): void {
+  memoryFallbackPricingConfig = cfg;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(PRICING_CONFIG_LOCAL_KEY, JSON.stringify(cfg));
+    }
+  } catch {
+    // Abaikan error tulis localStorage
+  }
+}
+
 function parseNum(input: string, fallback = 0): number {
   const cleaned = input.replace(/[^\d-]/g, '');
   const n = Number(cleaned);
@@ -52,12 +143,84 @@ export default function KaosLabAdminPanel({
   supabaseUrl,
   supabaseAnonKey,
 }: KaosLabAdminPanelProps) {
+  const [localProducts, setLocalProducts] = useState<Product[]>(() => {
+    if (Array.isArray(products) && products.length > 0) {
+      writeLocalProducts(products);
+      return products;
+    }
+    return readLocalProducts();
+  });
+
+  const [localConfig, setLocalConfig] = useState<PricingConfig>(() =>
+    readLocalPricingConfig(pricingConfig)
+  );
+
+  const latestProductsRef = useRef<Product[]>(localProducts);
+  const latestConfigRef = useRef<PricingConfig>(localConfig);
+
+  useEffect(() => {
+    latestProductsRef.current = localProducts;
+  }, [localProducts]);
+
+  useEffect(() => {
+    latestConfigRef.current = localConfig;
+  }, [localConfig]);
+
+  useEffect(() => {
+    if (Array.isArray(products) && products.length > 0) {
+      latestProductsRef.current = products;
+      setLocalProducts(products);
+      writeLocalProducts(products);
+    }
+  }, [products]);
+
+  useEffect(() => {
+    if (pricingConfig && typeof pricingConfig === 'object') {
+      const merged: PricingConfig = {
+        ...latestConfigRef.current,
+        ...pricingConfig,
+        sizeSurcharges: normalizeSizeSurcharges(
+          latestConfigRef.current.sizeSurcharges,
+          pricingConfig.sizeSurcharges
+        ),
+      };
+      latestConfigRef.current = merged;
+      setLocalConfig(merged);
+      writeLocalPricingConfig(merged);
+    }
+  }, [pricingConfig]);
+
+  const commitProducts = useCallback(
+    (next: Product[]) => {
+      latestProductsRef.current = next;
+      setLocalProducts(next);
+      writeLocalProducts(next);
+      onChangeProducts(next);
+    },
+    [onChangeProducts]
+  );
+
+  const commitPricingConfig = useCallback(
+    (next: PricingConfig) => {
+      latestConfigRef.current = next;
+      setLocalConfig(next);
+      writeLocalPricingConfig(next);
+      onChangePricingConfig(next);
+    },
+    [onChangePricingConfig]
+  );
+
+  const activeProductList =
+    localProducts.length > 0 ? localProducts : products;
+
   const [selectedProductId, setSelectedProductId] = useState<string>(
-    products[0]?.id ?? 'PRD-24SP'
+    () => activeProductList[0]?.id ?? 'PRD-24SP'
   );
   const selectedProduct = useMemo(
-    () => products.find((p) => p.id === selectedProductId) ?? products[0],
-    [products, selectedProductId]
+    () =>
+      activeProductList.find((p) => p.id === selectedProductId) ??
+      activeProductList[0],
+    [activeProductList, selectedProductId]
   );
 
   const [editProdName, setEditProdName] = useState<string>(
@@ -92,12 +255,12 @@ export default function KaosLabAdminPanel({
   );
 
   const [minQtyInput, setMinQtyInput] = useState<string>(
-    String(pricingConfig.wholesaleMinQty)
+    String(localConfig.wholesaleMinQty)
   );
   const [selectedSurchargeSize, setSelectedSurchargeSize] =
     useState<SizeCode>('2XL');
   const [surchargeInput, setSurchargeInput] = useState<string>(
-    String(pricingConfig.sizeSurcharges['2XL'] ?? 5000)
+    String(localConfig.sizeSurcharges['2XL'] ?? 5000)
   );
 
   const [newProdName, setNewProdName] = useState<string>('');
@@ -116,12 +279,12 @@ export default function KaosLabAdminPanel({
 
   useEffect(() => {
     if (
-      products.length > 0 &&
-      !products.some((p) => p.id === selectedProductId)
+      activeProductList.length > 0 &&
+      !activeProductList.some((p) => p.id === selectedProductId)
     ) {
-      setSelectedProductId(products[0].id);
+      setSelectedProductId(activeProductList[0].id);
     }
-  }, [products, selectedProductId]);
+  }, [activeProductList, selectedProductId]);
 
   useEffect(() => {
     if (selectedProduct) {
@@ -136,21 +299,22 @@ export default function KaosLabAdminPanel({
       setRetailInput(String(selectedProduct.retailPrice));
       setWholesaleInput(String(selectedProduct.wholesalePrice));
     }
-  }, [selectedProduct]);
+  }, [selectedProduct?.id]);
 
   useEffect(() => {
-    setMinQtyInput(String(pricingConfig.wholesaleMinQty));
-  }, [pricingConfig.wholesaleMinQty]);
+    setMinQtyInput(String(localConfig.wholesaleMinQty));
+  }, [localConfig.wholesaleMinQty]);
 
   useEffect(() => {
     setSurchargeInput(
-      String(pricingConfig.sizeSurcharges[selectedSurchargeSize] ?? 0)
+      String(localConfig.sizeSurcharges[selectedSurchargeSize] ?? 0)
     );
-  }, [pricingConfig.sizeSurcharges, selectedSurchargeSize]);
+  }, [localConfig.sizeSurcharges, selectedSurchargeSize]);
 
   const updateProductById = useCallback(
     (productId: string, updater: (p: Product) => Product) => {
-      const target = products.find((p) => p.id === productId);
+      const currentList = latestProductsRef.current;
+      const target = currentList.find((p) => p.id === productId);
       if (!target) return;
 
       const nowIso = new Date().toISOString();
@@ -159,12 +323,13 @@ export default function KaosLabAdminPanel({
         updatedAt: nowIso,
       };
 
-      onChangeProducts((prev) =>
-        prev.map((p) => (p.id === productId ? updatedItem : p))
+      const nextList = currentList.map((p) =>
+        p.id === productId ? updatedItem : p
       );
+      commitProducts(nextList);
       void syncProductToSupabase(updatedItem, syncOpts);
     },
-    [products, onChangeProducts, syncOpts]
+    [commitProducts, syncOpts]
   );
 
   const handleSaveProductDetails = useCallback(() => {
@@ -184,20 +349,32 @@ export default function KaosLabAdminPanel({
       parseNum(wholesaleInput, selectedProduct.wholesalePrice)
     );
 
+    const nextName = cleanName;
+    const nextCategory = editProdCategory.trim() || selectedProduct.category;
+    const nextFabric = editProdFabric.trim() || selectedProduct.fabric;
+    const nextModel = editProdModel.trim() || selectedProduct.model;
+    const nextBrand = editProdBrand.trim() || selectedProduct.brand;
+    const nextImageUrl = editProdImageUrl.trim() || undefined;
+    const nextDesc = editProdDesc.trim() || undefined;
+
+    setEditProdName(nextName);
+    setRetailInput(String(nextRetail));
+    setWholesaleInput(String(nextWholesale));
+
     updateProductById(selectedProduct.id, (p) => ({
       ...p,
-      name: cleanName,
-      category: editProdCategory.trim() || p.category,
-      fabric: editProdFabric.trim() || p.fabric,
-      model: editProdModel.trim() || p.model,
-      brand: editProdBrand.trim() || p.brand,
+      name: nextName,
+      category: nextCategory,
+      fabric: nextFabric,
+      model: nextModel,
+      brand: nextBrand,
       sleeve: editProdSleeve,
-      imageUrl: editProdImageUrl.trim() || undefined,
-      description: editProdDesc.trim() || undefined,
+      imageUrl: nextImageUrl,
+      description: nextDesc,
       retailPrice: nextRetail,
       wholesalePrice: nextWholesale,
     }));
-    window.alert(`Tersimpan: Detail & harga ${cleanName} diperbarui.`);
+    window.alert(`Tersimpan: Detail & harga ${nextName} diperbarui.`);
   }, [
     selectedProduct,
     editProdName,
@@ -216,10 +393,13 @@ export default function KaosLabAdminPanel({
   const handleToggleProductSize = useCallback(
     (size: SizeCode) => {
       if (!selectedProduct) return;
-      const exists = selectedProduct.availableSizes.includes(size);
+      const baseSizes = Array.isArray(selectedProduct.availableSizes)
+        ? selectedProduct.availableSizes
+        : ALL_SIZES;
+      const exists = baseSizes.includes(size);
       const nextSizes = exists
-        ? selectedProduct.availableSizes.filter((s) => s !== size)
-        : [...selectedProduct.availableSizes, size];
+        ? baseSizes.filter((s) => s !== size)
+        : [...baseSizes, size];
 
       if (nextSizes.length === 0) {
         window.alert('Validasi: Minimal harus ada 1 ukuran tersedia.');
@@ -268,7 +448,8 @@ export default function KaosLabAdminPanel({
 
   const handleDeleteProduct = useCallback(
     (product: Product) => {
-      if (products.length <= 1) {
+      const currentList = latestProductsRef.current;
+      if (currentList.length <= 1) {
         window.alert('Info: Minimal harus tersisa 1 produk di katalog.');
         return;
       }
@@ -277,14 +458,14 @@ export default function KaosLabAdminPanel({
       );
       if (!confirmed) return;
 
-      const remaining = products.filter((p) => p.id !== product.id);
-      onChangeProducts(remaining);
+      const remaining = currentList.filter((p) => p.id !== product.id);
+      commitProducts(remaining);
       void deleteProductFromSupabase(product.id, syncOpts);
       if (selectedProductId === product.id && remaining[0]) {
         setSelectedProductId(remaining[0].id);
       }
     },
-    [products, onChangeProducts, selectedProductId, syncOpts]
+    [commitProducts, selectedProductId, syncOpts]
   );
 
   const handleAddProduct = useCallback(() => {
@@ -315,7 +496,8 @@ export default function KaosLabAdminPanel({
       updatedAt: nowIso,
     };
 
-    onChangeProducts((prev) => [created, ...prev]);
+    const nextList = [created, ...latestProductsRef.current];
+    commitProducts(nextList);
     void syncProductToSupabase(created, syncOpts);
     setSelectedProductId(id);
     setNewProdName('');
@@ -327,49 +509,52 @@ export default function KaosLabAdminPanel({
     newProdFabric,
     newProdSleeve,
     newProdBrand,
-    onChangeProducts,
+    commitProducts,
     syncOpts,
   ]);
 
   const handleSaveWholesaleMinQty = useCallback(() => {
+    const currentCfg = latestConfigRef.current;
     const nextMin = Math.max(
       1,
-      parseNum(minQtyInput, pricingConfig.wholesaleMinQty)
+      parseNum(minQtyInput, currentCfg.wholesaleMinQty)
     );
     const nextConfig: PricingConfig = {
-      ...pricingConfig,
+      ...currentCfg,
       wholesaleMinQty: nextMin,
     };
-    onChangePricingConfig(nextConfig);
+    setMinQtyInput(String(nextMin));
+    commitPricingConfig(nextConfig);
     void syncPricingConfigToSupabase(nextConfig, syncOpts);
     window.alert(`Tersimpan: Batas minimal grosir diubah ke ${nextMin} pcs.`);
-  }, [minQtyInput, pricingConfig, onChangePricingConfig, syncOpts]);
+  }, [minQtyInput, commitPricingConfig, syncOpts]);
 
   const handleSaveSizeSurcharge = useCallback(() => {
+    const currentCfg = latestConfigRef.current;
     const nextFee = Math.max(
       0,
       parseNum(
         surchargeInput,
-        pricingConfig.sizeSurcharges[selectedSurchargeSize] ?? 0
+        currentCfg.sizeSurcharges[selectedSurchargeSize] ?? 0
       )
     );
     const nextConfig: PricingConfig = {
-      ...pricingConfig,
+      ...currentCfg,
       sizeSurcharges: {
-        ...pricingConfig.sizeSurcharges,
+        ...currentCfg.sizeSurcharges,
         [selectedSurchargeSize]: nextFee,
       },
     };
-    onChangePricingConfig(nextConfig);
+    setSurchargeInput(String(nextFee));
+    commitPricingConfig(nextConfig);
     void syncPricingConfigToSupabase(nextConfig, syncOpts);
     window.alert(
       `Tersimpan: Biaya tambahan size ${selectedSurchargeSize} diubah ke ${formatRupiah(nextFee)}.`
     );
   }, [
     surchargeInput,
-    pricingConfig,
     selectedSurchargeSize,
-    onChangePricingConfig,
+    commitPricingConfig,
     syncOpts,
   ]);
 
@@ -397,7 +582,7 @@ export default function KaosLabAdminPanel({
           Produk &amp; Harga
         </h2>
         <p className="text-xs mt-0.5" style={{ color: '#475569' }}>
-          Harga eceran/grosir, batas grosir ({pricingConfig.wholesaleMinQty}{' '}
+          Harga eceran/grosir, batas grosir ({localConfig.wholesaleMinQty}{' '}
           pcs), dan surcharge ukuran.
         </p>
       </div>
@@ -413,7 +598,7 @@ export default function KaosLabAdminPanel({
           Klik produk di bawah untuk mengubah detail, harga, ukuran, atau warna.
         </span>
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
-          {products.map((p) => {
+          {activeProductList.map((p) => {
             const active = p.id === selectedProduct?.id;
             return (
               <button
